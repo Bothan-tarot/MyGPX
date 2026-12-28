@@ -65,6 +65,8 @@ function createWindow() {
     minWidth: 800,
     minHeight: 500,
     title: 'MyGpx',
+    // Fenêtre et barre des tâches (l'exécutable, lui, utilise build/icon.ico).
+    icon: path.join(here, '..', DEV_URL ? 'public' : 'dist', 'icon.png'),
     backgroundColor: '#ffffff',
     autoHideMenuBar: true,
     webPreferences: {

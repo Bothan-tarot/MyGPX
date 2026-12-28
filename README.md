@@ -78,6 +78,7 @@ electron/
 scripts/desktop-dev.mjs  lancement Vite + Electron en développement
 public/_headers     en-têtes HTTP servis par Cloudflare
 wrangler.jsonc      configuration Cloudflare
+build/              icônes de l'application desktop (icon.ico, icon.png)
 electron-builder.yml  empaquetage desktop
 ```
 
@@ -130,8 +131,7 @@ s'ajoute dans *Paramètres → Domaines et routes*.
 - L'installeur associe les fichiers `.gpx` à MyGpx : un double-clic ouvre le fichier, dans la
   fenêtre existante si l'appli tourne déjà (instance unique).
 - Les liens externes (attributions des cartes) s'ouvrent dans le navigateur par défaut.
-- À faire avant une diffusion : une icône (`build/icon.ico`, sinon icône Electron par défaut)
-  et une signature de code (sans elle, Windows SmartScreen affiche un avertissement).
+- À faire avant une diffusion : une signature de code (sans elle, Windows SmartScreen affiche un avertissement).
   Les installeurs macOS (`dmg`) et Linux (`AppImage`) sont configurés mais doivent être
   construits sur leur système respectif.
 
