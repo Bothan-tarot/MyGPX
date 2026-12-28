@@ -126,13 +126,14 @@ export function deletePoint(doc: GpxDocument, ref: LineRef, index: number): GpxD
 }
 
 /**
- * Ajoute un point au début ou à la fin d'une polyligne. Sans polyligne utilisable,
+ * Ajoute des points au début ou à la fin d'une polyligne. Sans polyligne utilisable,
  * prend celle par défaut, ou crée une nouvelle trace si le document n'en a aucune.
+ * Renvoie l'index du point ajouté le plus à l'extérieur (nouveau premier ou dernier point).
  */
-export function appendPoint(
+export function appendPoints(
   doc: GpxDocument,
   ref: LineRef | null,
-  [lon, lat]: LngLat,
+  points: GpxPoint[],
   atStart = false,
 ): { doc: GpxDocument; ref: LineRef; index: number } {
   let target = ref && getLine(doc, ref) ? ref : defaultLineRef(doc);
@@ -144,9 +145,18 @@ export function appendPoint(
     target = { kind: 'track', trackId: track.id, seg: 0 };
   }
   const line = getLine(d, target) ?? [];
-  const p: GpxPoint = { lat, lon };
-  const pts = atStart ? [p, ...line] : [...line, p];
+  if (points.length === 0) return { doc, ref: target, index: atStart ? 0 : line.length - 1 };
+  const pts = atStart ? [...points, ...line] : [...line, ...points];
   return { doc: setLine(d, target, pts), ref: target, index: atStart ? 0 : pts.length - 1 };
+}
+
+export function appendPoint(
+  doc: GpxDocument,
+  ref: LineRef | null,
+  [lon, lat]: LngLat,
+  atStart = false,
+): { doc: GpxDocument; ref: LineRef; index: number } {
+  return appendPoints(doc, ref, [{ lat, lon }], atStart);
 }
 
 // ---------- Polylignes ----------

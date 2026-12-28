@@ -8,7 +8,7 @@ une application desktop (Electron ou Tauri) plus tard.
 
 ```bash
 npm install
-npm run dev        # serveur de développement → http://localhost:5173
+npm run dev        # serveur de développement → http://localhost:5180
 npm test           # tests unitaires (lecture/écriture GPX, statistiques)
 npm run build      # vérification des types + build de production dans dist/
 ```
@@ -28,7 +28,10 @@ Un fichier de test est fourni : `samples/exemple-boucle.gpx`.
   - **Modifier** (M) : glisser un point pour le déplacer, glisser une poignée blanche pour insérer
     un point, clic droit ou Suppr pour supprimer, clic sur un point de passage pour le renommer
   - **Tracer** (T) : clic pour ajouter des points en fin de trace (ou en début si le premier point
-    est sélectionné) ; « Nouveau » crée une trace vide et active cet outil
+    est sélectionné) ; « Nouveau » crée une trace vide et active cet outil.
+    Le tracé peut **suivre les routes et sentiers** : profils Randonnée, Vélo, VTT, Vélo route,
+    Voiture (ou Ligne droite). Chaque clic ajoute une étape calculée, avec l'altitude ; Ctrl+Z
+    annule l'étape entière
   - **Couper** (C) : coupe une trace en deux au point cliqué
   - **Point** (P) : ajoute un point de passage
   - **Inverser**, **Simplifier** (Douglas-Peucker avec aperçu), **Fusionner** les traces
@@ -48,6 +51,7 @@ src/
   lib/basemaps.ts   définition des fonds de carte
   lib/fileio.ts     ouverture / enregistrement (à remplacer pour la version desktop)
   lib/useHistory.ts historique annuler / rétablir
+  lib/routing.ts    calcul d'itinéraire (BRouter)
   components/       carte, barre latérale, profil, sélecteur de fond
 ```
 
@@ -74,9 +78,16 @@ déjà des chemins relatifs (`base: './'`), ce qui permet de le charger en `file
 - **IGN (Géoplateforme)** : données ouvertes, sans clé.
 - **OpenTopoMap** : CC-BY-SA, usage raisonnable.
 
+## Calcul d'itinéraire
+
+Le tracé assisté utilise le serveur public [BRouter](https://brouter.de) (données OpenStreetMap,
+altitude SRTM), gratuit et sans clé. C'est un service communautaire : une requête par clic,
+jamais d'appels en masse. Pour un usage intensif, BRouter peut être auto-hébergé
+(il suffit alors de changer `BROUTER_URL` dans `src/lib/routing.ts`).
+
 ## Pistes pour la suite
 
-- Tracé qui suit les routes et sentiers (BRouter, OSRM, GraphHopper)
+- Recalcul de l'itinéraire quand on déplace un point d'une trace tracée en mode assisté
 - Sélection d'une portion de trace (suppression, export partiel)
 - Édition tactile (tablette)
 - Ajout d'altitude depuis un modèle numérique de terrain

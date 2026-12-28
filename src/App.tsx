@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useMemo, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { MapView, VERTEX_MIN_ZOOM, type FitRequest, type MapEdit, type Tool } from './components/MapView';
 import { Sidebar } from './components/Sidebar';
 import { BasemapSwitcher } from './components/BasemapSwitcher';
 import { ElevationProfile } from './components/ElevationProfile';
 import { EditToolbar } from './components/EditToolbar';
 import { SimplifyPanel } from './components/SimplifyPanel';
+import { RoutingPanel } from './components/RoutingPanel';
+import { dropAnchorDuplicate, fetchRoute, getRoutingProfile, RoutingError } from './lib/routing';
 import { getBasemap } from './lib/basemaps';
 import { pickGpxFiles, readFileList, saveGpxFile, type LoadedFile } from './lib/fileio';
 import { parseGpx } from './lib/gpx/parse';
@@ -13,6 +15,7 @@ import { computeBounds, computeProfile, computeStats, getLines, type ProfilePoin
 import {
   addWaypoint,
   appendPoint,
+  appendPoints,
   canMergeTracks,
   countTrackPoints,
   createDocument,
@@ -41,6 +44,7 @@ import { useHistory } from './lib/useHistory';
 
 const PALETTE = ['#e11d48', '#2563eb', '#16a34a', '#d97706', '#7c3aed', '#0891b2', '#db2777', '#65a30d'];
 const BASEMAP_KEY = 'mygpx.basemap';
+const ROUTING_KEY = 'mygpx.routing';
 const DEFAULT_TOLERANCE = 5; // m
 
 /** Couleur et visibilité ne font pas partie de l'historique : on les conserve à l'annulation. */
@@ -79,6 +83,12 @@ export default function App() {
   const [pointState, setSelectedPoint] = useState<PointRef | null>(null);
   const [tolerance, setTolerance] = useState<number | null>(null);
   const [zoom, setZoom] = useState(5);
+  const [routingId, setRoutingId] = useState(() => getRoutingProfile(localStorage.getItem(ROUTING_KEY)).id);
+  const [routingBusy, setRoutingBusy] = useState(false);
+  const routingAbort = useRef<AbortController | null>(null);
+  // Documents à jour, lus à la fin d'un calcul d'itinéraire (asynchrone).
+  const docsRef = useRef(docs);
+  docsRef.current = docs;
 
   const basemap = getBasemap(basemapId);
   const selected = docs.find((d) => d.id === selectedId) ?? null;
@@ -117,6 +127,9 @@ export default function App() {
     setSelectedPoint(null);
     setTolerance(null);
   }, [selectedId]);
+
+  // Changer d'outil ou de document annule un calcul d'itinéraire en cours.
+  useEffect(() => () => routingAbort.current?.abort(), [tool, selectedId]);
 
   // ---------- Modifications ----------
 
@@ -165,9 +178,16 @@ export default function App() {
         }
         break;
       case 'append': {
-        const r = appendPoint(selected, drawTarget.ref, edit.lngLat, drawTarget.atStart);
-        commitDoc(r.doc);
-        setSelectedPoint({ key: refToKey(r.ref), index: r.index });
+        if (routingBusy) break; // un clic à la fois pendant un calcul d'itinéraire
+        const profile = getRoutingProfile(routingId);
+        // Premier point d'une trace, ou ligne droite : pas de calcul d'itinéraire.
+        if (!profile.brouter || !drawTarget.anchor) {
+          const r = appendPoint(selected, drawTarget.ref, edit.lngLat, drawTarget.atStart);
+          commitDoc(r.doc);
+          setSelectedPoint({ key: refToKey(r.ref), index: r.index });
+        } else {
+          void appendRoute(edit.lngLat, profile.brouter);
+        }
         break;
       }
       case 'add-waypoint':
@@ -183,6 +203,36 @@ export default function App() {
         updateSelected((d) => deleteWaypoint(d, edit.index));
         break;
     }
+  };
+
+  /** Calcule l'itinéraire depuis le point d'ancrage jusqu'au clic, puis l'ajoute en une étape. */
+  const appendRoute = async (target: LngLat, brouterProfile: string) => {
+    const { ref, atStart, anchor } = drawTarget;
+    if (!selected || !anchor) return;
+    const docId = selected.id;
+    const controller = new AbortController();
+    routingAbort.current = controller;
+    setRoutingBusy(true);
+    try {
+      const route = await fetchRoute(atStart ? target : anchor, atStart ? anchor : target, brouterProfile, controller.signal);
+      const doc = docsRef.current.find((d) => d.id === docId);
+      if (!doc || controller.signal.aborted) return;
+      const r = appendPoints(doc, ref, dropAnchorDuplicate(route, anchor, atStart), atStart);
+      commitDoc(r.doc);
+      setSelectedPoint({ key: refToKey(r.ref), index: r.index });
+      setErrors([]);
+    } catch (e) {
+      if (controller.signal.aborted) return;
+      setErrors([e instanceof RoutingError ? e.message : `Itinéraire impossible : ${String(e)}`]);
+    } finally {
+      if (routingAbort.current === controller) routingAbort.current = null;
+      setRoutingBusy(false);
+    }
+  };
+
+  const handleRoutingChange = (id: string) => {
+    setRoutingId(id);
+    localStorage.setItem(ROUTING_KEY, id);
   };
 
   const deleteSelectedPoint = useCallback(() => {
@@ -350,6 +400,10 @@ export default function App() {
   // ---------- Rendu ----------
 
   let hint: string | null = tool !== 'none' ? HINTS[tool] : null;
+  if (tool === 'draw' && getRoutingProfile(routingId).brouter && drawTarget.anchor) {
+    hint = 'Cliquez : le tracé suit les routes et sentiers · Échap pour terminer';
+  }
+  if (routingBusy) hint = "Calcul de l'itinéraire…";
   if ((tool === 'edit' || tool === 'cut') && zoom < VERTEX_MIN_ZOOM) hint = 'Zoomez pour afficher les points de la trace';
 
   return (
@@ -411,6 +465,9 @@ export default function App() {
                 }}
                 onMerge={handleMerge}
               />
+              {tool === 'draw' && (
+                <RoutingPanel value={routingId} busy={routingBusy} onChange={handleRoutingChange} />
+              )}
               {preview && tolerance !== null && (
                 <SimplifyPanel
                   tolerance={tolerance}

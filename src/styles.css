@@ -545,3 +545,51 @@ body,
   border-color: var(--accent);
   background: var(--panel);
 }
+
+/* ---------- Tracé assisté ---------- */
+
+.routing-panel {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  background: var(--panel);
+  border-radius: 999px;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.2);
+  font-size: 13px;
+}
+
+.routing-option {
+  padding: 5px 12px;
+  border: none;
+  border-radius: 999px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.routing-option:hover:not(:disabled) {
+  background: var(--bg);
+}
+
+.routing-option.active,
+.routing-option.active:hover:not(:disabled) {
+  background: var(--text);
+  color: #fff;
+}
+
+.routing-option:disabled {
+  cursor: progress;
+}
+
+.routing-credit {
+  padding: 0 10px 0 6px;
+  color: var(--muted);
+  font-size: 11px;
+  text-decoration: none;
+}
+
+.routing-credit:hover {
+  text-decoration: underline;
+}
