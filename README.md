@@ -1,8 +1,8 @@
 # MyGpx
 
 Outil de création, import, édition et export de fichiers GPX.
-Application web (React + TypeScript + Vite + MapLibre GL JS), conçue pour devenir
-une application desktop (Electron ou Tauri) plus tard.
+Une seule base de code (React + TypeScript + Vite + MapLibre GL JS), utilisable de deux façons :
+dans le navigateur (hébergée sur Cloudflare) ou en application desktop (Electron).
 
 ## Démarrer
 
@@ -11,6 +11,12 @@ npm install
 npm run dev        # serveur de développement → http://localhost:5180
 npm test           # tests unitaires (lecture/écriture GPX, statistiques)
 npm run build      # vérification des types + build de production dans dist/
+
+npm run desktop:dev    # version desktop en développement (Electron + Vite, rechargement à chaud)
+npm run desktop:start  # version desktop sur le build de production
+npm run desktop:build  # installeur Windows dans release/ (MyGpx-Setup-x.y.z.exe)
+
+npm run deploy     # build + mise en ligne de la version web sur Cloudflare
 ```
 
 Un fichier de test est fourni : `samples/exemple-boucle.gpx`.
@@ -59,12 +65,20 @@ src/
     control.ts      points de contrôle du tracé assisté et recalcul des étapes
     geojson.ts      conversion pour l'affichage MapLibre
   lib/basemaps.ts   définition des fonds de carte
-  lib/fileio.ts     ouverture / enregistrement (à remplacer pour la version desktop)
+  lib/fileio.ts     ouverture / enregistrement (navigateur ou dialogues natifs desktop)
   lib/useHistory.ts historique annuler / rétablir
   lib/session.ts    sauvegarde de la session (IndexedDB)
   lib/mapView.ts    dernière vue de la carte
   lib/routing.ts    calcul d'itinéraire (BRouter)
   components/       carte, barre latérale, profil, sélecteur de fond
+  types/desktop.d.ts  contrat de l'API exposée par Electron
+electron/
+  main.mjs          processus principal : fenêtre, dialogues natifs, fichiers ouverts par le système
+  preload.cjs       pont vers la page (window.mygpxDesktop)
+scripts/desktop-dev.mjs  lancement Vite + Electron en développement
+public/_headers     en-têtes HTTP servis par Cloudflare
+wrangler.jsonc      configuration Cloudflare
+electron-builder.yml  empaquetage desktop
 ```
 
 ## Notes techniques
@@ -86,12 +100,40 @@ src/
 - En mode développement, l'instance de carte est exposée sur `window.__mygpxMap`
   pour les tests de bout en bout.
 
-## Vers la version desktop
+## Web et desktop
 
-Tout l'accès aux fichiers passe par `src/lib/fileio.ts`, et la sauvegarde de session par
-`src/lib/session.ts`. Pour Electron ou Tauri, il suffira
-de réimplémenter ces trois fonctions avec les boîtes de dialogue natives. Le build utilise
-déjà des chemins relatifs (`base: './'`), ce qui permet de le charger en `file://`.
+Les deux versions partagent tout le code de `src/`. La seule différence passe par
+`src/lib/fileio.ts` : si `window.mygpxDesktop` existe (exposé par `electron/preload.cjs`),
+l'ouverture et l'export utilisent les dialogues natifs ; sinon, les API du navigateur.
+La session (IndexedDB) et les préférences (localStorage) fonctionnent à l'identique.
+
+### Version web (Cloudflare)
+
+Le site est un ensemble de fichiers statiques (`dist/`) servi par Cloudflare Workers
+(`wrangler.jsonc`), sans code serveur. Deux façons de publier :
+
+- **Automatique (recommandé)** : dans le tableau de bord Cloudflare, *Workers & Pages →
+  Créer → Importer un dépôt Git*, choisir `Bothan-tarot/MyGPX`, commande de build
+  `npm run build`, commande de déploiement `npx wrangler deploy`. Chaque push sur `main`
+  met le site en ligne, et chaque branche obtient une URL de prévisualisation.
+- **Manuelle** : `npx wrangler login` une fois, puis `npm run deploy`.
+
+Le site est servi sur `https://mygpx.<compte>.workers.dev` ; un domaine personnalisé
+s'ajoute dans *Paramètres → Domaines et routes*.
+
+### Version desktop (Electron)
+
+- L'interface est servie par un protocole `app://mygpx/` plutôt que `file://` : origine
+  stable, donc IndexedDB, localStorage, workers et requêtes réseau fonctionnent comme sur le web.
+- La page n'a aucun accès à Node (`contextIsolation`, `sandbox`) : seules les fonctions de
+  `window.mygpxDesktop` sont disponibles.
+- L'installeur associe les fichiers `.gpx` à MyGpx : un double-clic ouvre le fichier, dans la
+  fenêtre existante si l'appli tourne déjà (instance unique).
+- Les liens externes (attributions des cartes) s'ouvrent dans le navigateur par défaut.
+- À faire avant une diffusion : une icône (`build/icon.ico`, sinon icône Electron par défaut)
+  et une signature de code (sans elle, Windows SmartScreen affiche un avertissement).
+  Les installeurs macOS (`dmg`) et Linux (`AppImage`) sont configurés mais doivent être
+  construits sur leur système respectif.
 
 ## Fonds de carte : conditions d'utilisation
 

@@ -21,7 +21,7 @@ import {
   type Router,
 } from './lib/gpx/control';
 import { getBasemap } from './lib/basemaps';
-import { pickGpxFiles, readFileList, saveGpxFile, type LoadedFile } from './lib/fileio';
+import { onExternalFiles, pickGpxFiles, readFileList, saveGpxFile, type LoadedFile } from './lib/fileio';
 import { parseGpx } from './lib/gpx/parse';
 import { serializeGpx } from './lib/gpx/serialize';
 import { computeBounds, computeProfile, computeStats, getLines, type ProfilePoint } from './lib/gpx/stats';
@@ -511,6 +511,15 @@ export default function App() {
       cancelled = true;
     };
   }, [replace, fitTo]);
+
+  // Desktop : fichiers ouverts depuis le système (double-clic, « Ouvrir avec »),
+  // reçus une fois la session restaurée pour ne pas être recouverts.
+  const importRef = useRef(importFiles);
+  importRef.current = importFiles;
+  useEffect(() => {
+    if (!sessionLoaded) return;
+    return onExternalFiles((files) => importRef.current(files));
+  }, [sessionLoaded]);
 
   const pendingSave = useRef<(() => void) | null>(null);
   useEffect(() => {

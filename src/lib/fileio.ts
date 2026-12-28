@@ -1,9 +1,8 @@
 /**
- * Accès aux fichiers, isolé ici pour pouvoir le remplacer par les API natives
- * d'Electron ou de Tauri dans la future version desktop, sans toucher au reste.
- *
- * Dans le navigateur : File System Access API (Chrome/Edge) si disponible,
- * sinon repli sur <input type="file"> et téléchargement.
+ * Accès aux fichiers, seul point qui diffère entre les deux façons d'utiliser l'appli :
+ * - desktop (Electron) : dialogues natifs via window.mygpxDesktop (electron/preload.cjs) ;
+ * - navigateur : File System Access API (Chrome/Edge) si disponible,
+ *   sinon repli sur <input type="file"> et téléchargement.
  */
 
 export interface LoadedFile {
@@ -21,7 +20,16 @@ async function readFile(file: File): Promise<LoadedFile> {
   return { name: file.name, text: await file.text() };
 }
 
+export const isDesktop = (): boolean => window.mygpxDesktop !== undefined;
+
+/** Fichiers .gpx ouverts depuis le système (desktop seulement). Renvoie la désinscription. */
+export function onExternalFiles(callback: (files: LoadedFile[]) => void): () => void {
+  return window.mygpxDesktop?.onOpenFiles(callback) ?? (() => {});
+}
+
 export async function pickGpxFiles(): Promise<LoadedFile[]> {
+  if (window.mygpxDesktop) return window.mygpxDesktop.openGpxFiles();
+
   if (window.showOpenFilePicker) {
     try {
       const handles = await window.showOpenFilePicker({ multiple: true, types: GPX_TYPES });
@@ -51,6 +59,8 @@ export async function readFileList(files: FileList | null): Promise<LoadedFile[]
 
 /** Enregistre un fichier GPX. Renvoie false si l'utilisateur a annulé. */
 export async function saveGpxFile(suggestedName: string, content: string): Promise<boolean> {
+  if (window.mygpxDesktop) return window.mygpxDesktop.saveGpxFile(suggestedName, content);
+
   if (window.showSaveFilePicker) {
     try {
       const handle = await window.showSaveFilePicker({ suggestedName, types: GPX_TYPES });

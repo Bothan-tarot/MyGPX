@@ -1,0 +1,28 @@
+# Empaquetage de la version desktop : `npm run desktop:build` (installeur dans release/).
+appId: io.github.bothan-tarot.mygpx
+productName: MyGpx
+directories:
+  output: release
+files:
+  - dist/**/*
+  - electron/**/*
+  - package.json
+  - "!dist/_headers"
+fileAssociations:
+  - ext: gpx
+    name: Fichier GPX
+    description: Trace GPS (GPX)
+    mimeType: application/gpx+xml
+    role: Editor
+win:
+  target: nsis
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  artifactName: MyGpx-Setup-${version}.${ext}
+mac:
+  target: dmg
+  category: public.app-category.navigation
+linux:
+  target: AppImage
+  category: Utility

@@ -1,0 +1,11 @@
+// Déploiement de la version web sur Cloudflare (Workers, fichiers statiques).
+// `npm run deploy` construit dist/ puis le publie ; voir README, « Version web (Cloudflare) ».
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "mygpx",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application"
+  }
+}
