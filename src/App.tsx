@@ -8,6 +8,8 @@ import { SimplifyPanel } from './components/SimplifyPanel';
 import { RoutingPanel } from './components/RoutingPanel';
 import { NewTrackDialog } from './components/NewTrackDialog';
 import { paletteColor } from './lib/colors';
+import { loadSession, saveSession } from './lib/session';
+import { hasSavedView } from './lib/mapView';
 import { fetchRoute, getRoutingProfile, routingProfileById, RoutingError } from './lib/routing';
 import {
   deleteControlPoint,
@@ -56,6 +58,8 @@ import { useHistory } from './lib/useHistory';
 const BASEMAP_KEY = 'mygpx.basemap';
 const ROUTING_KEY = 'mygpx.routing';
 const KM_KEY = 'mygpx.showKm';
+const PROFILE_KEY = 'mygpx.profileOpen';
+const SAVE_DELAY = 400; // ms
 const DEFAULT_TOLERANCE = 5; // m
 
 /** Couleur et visibilité ne font pas partie de l'historique : on les conserve à l'annulation. */
@@ -98,6 +102,9 @@ export default function App() {
   const [routingBusy, setRoutingBusy] = useState(false);
   const [renderVersion, setRenderVersion] = useState(0);
   const [creating, setCreating] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(() => localStorage.getItem(PROFILE_KEY) !== '0');
+  // La session n'est sauvegardée qu'une fois relue, pour ne pas écraser l'ancienne par une liste vide.
+  const [sessionLoaded, setSessionLoaded] = useState(false);
   const [showKm, setShowKm] = useState(() => localStorage.getItem(KM_KEY) !== '0');
   const routingAbort = useRef<AbortController | null>(null);
   // Documents à jour, lus à la fin d'un calcul d'itinéraire (asynchrone).
@@ -486,13 +493,58 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  // Avertit avant de quitter la page si des modifications ont été faites.
+  // ---------- Session : traces ouvertes conservées entre deux chargements ----------
+
   useEffect(() => {
-    if (!history.canUndo) return;
-    const onBeforeUnload = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [history.canUndo]);
+    let cancelled = false;
+    void loadSession().then((session) => {
+      if (cancelled) return;
+      if (session?.docs.length) {
+        // Hors historique ; fusion avec ce qui aurait été ouvert pendant le chargement.
+        replace((prev) => [...session.docs.filter((d) => !prev.some((p) => p.id === d.id)), ...prev]);
+        setSelectedId((cur) => cur ?? session.selectedId);
+        if (!hasSavedView()) fitTo(session.docs);
+      }
+      setSessionLoaded(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [replace, fitTo]);
+
+  const pendingSave = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (!sessionLoaded) return;
+    const save = () => {
+      pendingSave.current = null;
+      saveSession({ docs, selectedId }).catch((e) =>
+        setErrors([`Sauvegarde locale impossible : ${e instanceof Error ? e.message : String(e)}`]),
+      );
+    };
+    pendingSave.current = save;
+    const timer = setTimeout(save, SAVE_DELAY);
+    return () => clearTimeout(timer);
+  }, [docs, selectedId, sessionLoaded]);
+
+  // Page masquée ou fermée : on n'attend pas le délai pour sauvegarder.
+  useEffect(() => {
+    const flush = () => pendingSave.current?.();
+    const onVisibility = () => document.visibilityState === 'hidden' && flush();
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  const toggleProfile = () => {
+    setProfileOpen((open) => {
+      localStorage.setItem(PROFILE_KEY, open ? '0' : '1');
+      return !open;
+    });
+    setHover(null);
+  };
 
   // ---------- Rendu ----------
 
@@ -611,12 +663,22 @@ export default function App() {
           )}
         </div>
         {shown && (
-          <ElevationProfile
-            key={shown.id}
-            profile={profile}
-            color={shown.color}
-            onHover={setHover}
-          />
+          <div className={profileOpen ? 'profile-panel' : 'profile-panel collapsed'}>
+            <button
+              className="profile-toggle"
+              onClick={toggleProfile}
+              aria-expanded={profileOpen}
+              title={profileOpen ? "Masquer le profil d'altitude" : "Afficher le profil d'altitude"}
+            >
+              {!profileOpen && <span>Profil d'altitude</span>}
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                <path d={profileOpen ? 'm6 9 6 6 6-6' : 'm6 15 6-6 6 6'} />
+              </svg>
+            </button>
+            {profileOpen && (
+              <ElevationProfile key={shown.id} profile={profile} color={shown.color} onHover={setHover} />
+            )}
+          </div>
         )}
       </main>
     </div>

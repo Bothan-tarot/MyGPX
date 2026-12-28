@@ -25,7 +25,9 @@ Un fichier de test est fourni : `samples/exemple-boucle.gpx`.
 - 8 fonds de carte : Liberty, Bright, Positron (OpenFreeMap), OpenStreetMap, IGN Plan,
   OpenTopoMap, Satellite Esri, IGN Photos aériennes
 - Statistiques : distance, durée, D+ / D−, altitudes min / max
-- Profil altimétrique interactif, synchronisé avec la carte
+- Profil altimétrique interactif, synchronisé avec la carte, repliable (flèche du volet)
+- Session conservée : les traces ouvertes, la sélection et la position de la carte sont
+  retrouvées au rechargement (stockage local du navigateur)
 - Bornes kilométriques sur toutes les traces affichées (bouton « Bornes km »)
 - Export en GPX 1.1
 - Édition (barre d'outils sur la carte) :
@@ -59,6 +61,8 @@ src/
   lib/basemaps.ts   définition des fonds de carte
   lib/fileio.ts     ouverture / enregistrement (à remplacer pour la version desktop)
   lib/useHistory.ts historique annuler / rétablir
+  lib/session.ts    sauvegarde de la session (IndexedDB)
+  lib/mapView.ts    dernière vue de la carte
   lib/routing.ts    calcul d'itinéraire (BRouter)
   components/       carte, barre latérale, profil, sélecteur de fond
 ```
@@ -80,7 +84,8 @@ src/
 
 ## Vers la version desktop
 
-Tout l'accès aux fichiers passe par `src/lib/fileio.ts`. Pour Electron ou Tauri, il suffira
+Tout l'accès aux fichiers passe par `src/lib/fileio.ts`, et la sauvegarde de session par
+`src/lib/session.ts`. Pour Electron ou Tauri, il suffira
 de réimplémenter ces trois fonctions avec les boîtes de dialogue natives. Le build utilise
 déjà des chemins relatifs (`base: './'`), ce qui permet de le charger en `file://`.
 

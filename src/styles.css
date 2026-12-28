@@ -823,3 +823,49 @@ body,
 .dialog-actions .btn {
   flex: none;
 }
+
+/* ---------- Volet du profil ---------- */
+
+.profile-panel {
+  position: relative;
+  flex: none;
+}
+
+.profile-toggle {
+  position: absolute;
+  top: 4px;
+  right: 8px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.profile-toggle:hover {
+  color: var(--text);
+  border-color: var(--muted);
+}
+
+.profile-panel.collapsed {
+  height: 30px;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+}
+
+.profile-panel.collapsed .profile-toggle {
+  top: 3px;
+}
+
+/* ---------- Boussole : pointe nord en rouge ---------- */
+
+.maplibregl-ctrl button.maplibregl-ctrl-compass .maplibregl-ctrl-icon {
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='29' height='29' viewBox='0 0 29 29'%3E%3Cpath fill='%23dc2626' d='m10.5 14 4-8 4 8z'/%3E%3Cpath fill='%23bbb' d='m10.5 16 4 8 4-8z'/%3E%3C/svg%3E");
+}

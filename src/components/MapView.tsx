@@ -15,6 +15,7 @@ import type { FeatureCollection, LineString, Point } from 'geojson';
 import type { GpxDocument } from '../lib/gpx/types';
 import type { Bounds, ProfilePoint } from '../lib/gpx/stats';
 import type { Basemap } from '../lib/basemaps';
+import { loadView, saveView } from '../lib/mapView';
 import { getPoint, type LngLat, type PointRef } from '../lib/gpx/edit';
 import {
   docsToLines,
@@ -281,8 +282,7 @@ export function MapView(props: Props) {
     const map = new MlMap({
       container: containerRef.current!,
       style: basemap.style,
-      center: [2.5, 46.6],
-      zoom: 5,
+      ...loadView(),
       attributionControl: { compact: true },
     });
     basemapIdRef.current = basemap.id;
@@ -300,6 +300,13 @@ export function MapView(props: Props) {
       refreshHover(map);
     });
     map.on('zoomend', () => latest.current.onZoom(map.getZoom()));
+    map.on('moveend', () => {
+      const c = map.getCenter();
+      saveView({ center: [c.lng, c.lat], zoom: map.getZoom() });
+    });
+    // La carte doit suivre la taille de son conteneur (ex. volet du profil replié).
+    const resizeObserver = new ResizeObserver(() => map.resize());
+    resizeObserver.observe(containerRef.current!);
     // Icônes des bornes km, créées quand une couche en réclame une (aussi après un changement de fond).
     map.on('styleimagemissing', (e) => {
       const m = /^mygpx-km-([\d.]+)$/.exec(e.id);
@@ -578,6 +585,7 @@ export function MapView(props: Props) {
     return () => {
       document.removeEventListener('pointermove', onDragMove);
       document.removeEventListener('pointerup', endDrag);
+      resizeObserver.disconnect();
       map.remove();
       mapRef.current = null;
     };
