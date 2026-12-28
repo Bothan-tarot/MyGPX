@@ -57,7 +57,7 @@ const ICONS = {
 const TOOLS: { id: Tool; label: string; shortcut: string; help: string }[] = [
   { id: 'none', label: 'Naviguer', shortcut: 'Échap', help: 'Déplacer la carte, sélectionner une trace' },
   { id: 'edit', label: 'Modifier', shortcut: 'M', help: 'Glisser un point pour le déplacer, une poignée pour en insérer un · clic droit ou Suppr pour supprimer' },
-  { id: 'draw', label: 'Tracer', shortcut: 'T', help: 'Cliquer pour ajouter des points à la fin (ou au début si le 1er point est sélectionné)' },
+  { id: 'draw', label: 'Tracer', shortcut: 'T', help: 'Cliquer pour ajouter des points à la fin (ou au début si le 1er point est sélectionné) · clic droit pour terminer' },
   { id: 'cut', label: 'Couper', shortcut: 'C', help: 'Cliquer sur un point pour couper la trace en deux' },
   { id: 'waypoint', label: 'Point', shortcut: 'P', help: 'Cliquer pour ajouter un point de passage' },
 ];

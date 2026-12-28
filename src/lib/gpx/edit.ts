@@ -189,15 +189,31 @@ export function splitLine(doc: GpxDocument, ref: LineRef, index: number): GpxDoc
   return { ...doc, routes };
 }
 
+/**
+ * Inverse une polyligne. Le profil d'une étape est porté par son point d'arrivée :
+ * une fois inversé, chaque point de contrôle reprend celui de l'étape qui y arrive désormais.
+ */
+function reversePoints<T extends GpxPoint>(pts: T[]): T[] {
+  const rev = [...pts].reverse();
+  const ctrlIdx = rev.flatMap((p, i) => (p.ctrl !== undefined ? [i] : []));
+  if (ctrlIdx.length < 2) return rev;
+  const original = ctrlIdx.map((i) => rev[i].ctrl);
+  const out = rev.slice();
+  ctrlIdx.forEach((i, m) => {
+    if (m > 0) out[i] = { ...rev[i], ctrl: original[m - 1] };
+  });
+  return out;
+}
+
 /** Inverse le sens de parcours de tout le document. */
 export function reverseDocument(doc: GpxDocument): GpxDocument {
   return {
     ...doc,
     tracks: [...doc.tracks].reverse().map((t) => ({
       ...t,
-      segments: [...t.segments].reverse().map((s) => [...s].reverse()),
+      segments: [...t.segments].reverse().map(reversePoints),
     })),
-    routes: [...doc.routes].reverse().map((r) => ({ ...r, points: [...r.points].reverse() })),
+    routes: [...doc.routes].reverse().map((r) => ({ ...r, points: reversePoints(r.points) })),
   };
 }
 
@@ -224,8 +240,22 @@ function segDist2(px: number, py: number, ax: number, ay: number, bx: number, by
   return x * x + y * y;
 }
 
-/** Douglas-Peucker en projection locale (mètres). Les extrémités sont toujours conservées. */
+/**
+ * Douglas-Peucker en projection locale (mètres). Les extrémités et les points de
+ * contrôle d'un tracé assisté sont toujours conservés.
+ */
 export function simplifyLine<T extends GpxPoint>(pts: T[], toleranceMeters: number): T[] {
+  const cuts = pts.flatMap((p, i) => (p.ctrl !== undefined && i > 0 && i < pts.length - 1 ? [i] : []));
+  if (cuts.length === 0) return simplifyRun(pts, toleranceMeters);
+  const bounds = [0, ...cuts, pts.length - 1];
+  const out: T[] = [pts[0]];
+  for (let k = 1; k < bounds.length; k++) {
+    out.push(...simplifyRun(pts.slice(bounds[k - 1], bounds[k] + 1), toleranceMeters).slice(1));
+  }
+  return out;
+}
+
+function simplifyRun<T extends GpxPoint>(pts: T[], toleranceMeters: number): T[] {
   const n = pts.length;
   if (n < 3) return pts;
   const k = (6371008.8 * Math.PI) / 180;

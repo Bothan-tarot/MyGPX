@@ -7,6 +7,12 @@ export interface GpxPoint {
   ele?: number;
   /** Horodatage ISO 8601, conservé tel quel */
   time?: string;
+  /**
+   * Point de contrôle (point cliqué lors d'un tracé) : vaut l'identifiant du profil
+   * de l'étape qui y arrive ('straight' pour une ligne droite). Les points calculés
+   * entre deux points de contrôle n'ont pas cette propriété. Interne, non exporté.
+   */
+  ctrl?: string;
 }
 
 export interface GpxWaypoint extends GpxPoint {

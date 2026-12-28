@@ -21,6 +21,7 @@ import {
   docsToWaypoints,
   docToMidpoints,
   docToVertices,
+  docsToKilometers,
   pointFeature,
   type LineProps,
   type WaypointProps,
@@ -44,7 +45,8 @@ export type MapEdit =
   | { type: 'add-waypoint'; lngLat: LngLat }
   | { type: 'move-waypoint'; index: number; lngLat: LngLat }
   | { type: 'rename-waypoint'; index: number; name: string }
-  | { type: 'delete-waypoint'; index: number };
+  | { type: 'delete-waypoint'; index: number }
+  | { type: 'finish-draw' };
 
 export interface FitRequest {
   bounds: Bounds;
@@ -65,6 +67,10 @@ interface Props {
   onSelect: (docId: string) => void;
   onEdit: (edit: MapEdit) => void;
   onZoom: (zoom: number) => void;
+  /** Afficher les bornes kilométriques des traces visibles */
+  showKm: boolean;
+  /** À incrémenter pour forcer le rafraîchissement des données (ex. après un échec) */
+  renderVersion: number;
 }
 
 /** En dessous de ce zoom, les sommets ne sont pas affichés (trop denses pour être utiles). */
@@ -80,6 +86,7 @@ const ID = {
   vert: 'mygpx-vertices',
   selVert: 'mygpx-selected-vertex',
   wpt: 'mygpx-waypoints',
+  km: 'mygpx-km',
   hover: 'mygpx-hover',
 } as const;
 
@@ -88,7 +95,7 @@ const EMPTY: FeatureCollection = { type: 'FeatureCollection', features: [] };
 /** Ajoute nos sources/couches. À rappeler après chaque changement de fond de carte. */
 function addOverlay(map: MlMap) {
   if (map.getSource(ID.lines)) return;
-  for (const id of [ID.lines, ID.rubber, ID.mid, ID.vert, ID.selVert, ID.wpt, ID.hover]) {
+  for (const id of [ID.lines, ID.km, ID.rubber, ID.mid, ID.vert, ID.selVert, ID.wpt, ID.hover]) {
     map.addSource(id, { type: 'geojson', data: EMPTY });
   }
   const round = { 'line-join': 'round', 'line-cap': 'round' } as const;
@@ -106,6 +113,19 @@ function addOverlay(map: MlMap) {
     source: ID.lines,
     layout: round,
     paint: { 'line-color': ['get', 'color'], 'line-width': ['case', ['get', 'selected'], 5, 3] },
+  });
+  // Bornes km : icônes générées à la demande (voir drawKmBadge). La détection de
+  // collision de MapLibre masque celles qui se chevauchent, en gardant d'abord
+  // les multiples de 10 puis de 5 (symbol-sort-key).
+  map.addLayer({
+    id: ID.km,
+    type: 'symbol',
+    source: ID.km,
+    layout: {
+      'icon-image': ['get', 'icon'],
+      'icon-padding': 3,
+      'symbol-sort-key': ['get', 'rank'],
+    },
   });
   map.addLayer({
     id: ID.rubber,
@@ -179,10 +199,39 @@ function setData(map: MlMap, sourceId: string, data: FeatureCollection) {
   (map.getSource(sourceId) as GeoJSONSource | undefined)?.setData(data);
 }
 
+/** Pastille « numéro de km » (fond blanc, fine bordure et chiffre noirs), en haute résolution. */
+function drawKmBadge(text: string): ImageData {
+  const r = 2; // pixelRatio
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d')!;
+  const font = `700 ${11 * r}px system-ui, -apple-system, 'Segoe UI', sans-serif`;
+  ctx.font = font;
+  const h = 18 * r;
+  const w = Math.max(h, Math.ceil(ctx.measureText(text).width) + 10 * r);
+  canvas.width = w;
+  canvas.height = h;
+  ctx.font = font;
+  ctx.beginPath();
+  ctx.roundRect(r, r, w - 2 * r, h - 2 * r, (h - 2 * r) / 2);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.lineWidth = 1 * r;
+  ctx.strokeStyle = '#111827';
+  ctx.stroke();
+  ctx.fillStyle = '#111827';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, w / 2, h / 2 + r * 0.5);
+  return ctx.getImageData(0, 0, w, h);
+}
+
 interface DragState {
   kind: 'vertex' | 'mid' | 'wpt';
   key: string;
   index: number;
+  /** Portion de ligne remplacée par l'aperçu (voir VertexProps) */
+  from: number;
+  to: number;
   startX: number;
   startY: number;
   moved: boolean;
@@ -207,7 +256,7 @@ export function MapView(props: Props) {
   }>({ lines: { type: 'FeatureCollection', features: [] }, wpt: { type: 'FeatureCollection', features: [] } });
 
   const refreshData = (map: MlMap) => {
-    const { docs, selectedId, tool, selectedPoint } = latest.current;
+    const { docs, selectedId, tool, selectedPoint, showKm } = latest.current;
     const sel = docs.find((d) => d.id === selectedId);
     const editing = sel && sel.visible && tool !== 'none' ? sel : undefined;
 
@@ -217,6 +266,7 @@ export function MapView(props: Props) {
     setData(map, ID.wpt, rendered.current.wpt);
     setData(map, ID.vert, editing ? docToVertices(editing) : EMPTY);
     setData(map, ID.mid, editing && tool === 'edit' ? docToMidpoints(editing) : EMPTY);
+    setData(map, ID.km, showKm ? docsToKilometers(docs, selectedId) : EMPTY);
     const sp = editing && selectedPoint ? getPoint(editing, selectedPoint) : undefined;
     setData(map, ID.selVert, sp ? pointFeature([sp.lon, sp.lat]) : EMPTY);
   };
@@ -250,6 +300,11 @@ export function MapView(props: Props) {
       refreshHover(map);
     });
     map.on('zoomend', () => latest.current.onZoom(map.getZoom()));
+    // Icônes des bornes km, créées quand une couche en réclame une (aussi après un changement de fond).
+    map.on('styleimagemissing', (e) => {
+      const m = /^mygpx-km-([\d.]+)$/.exec(e.id);
+      if (m && !map.hasImage(e.id)) map.addImage(e.id, drawKmBadge(m[1]), { pixelRatio: 2 });
+    });
 
     /**
      * Élément sous le curseur (avec une petite tolérance). Parmi les points (sommets,
@@ -381,7 +436,13 @@ export function MapView(props: Props) {
     });
 
     // Clic droit sur un sommet : suppression.
+    // Clic droit : termine le tracé (outil Tracer) ou supprime un sommet (outil Modifier).
     map.on('contextmenu', (e) => {
+      if (latest.current.tool === 'draw') {
+        e.preventDefault();
+        latest.current.onEdit({ type: 'finish-draw' });
+        return;
+      }
       if (latest.current.tool !== 'edit') return;
       const f = hit(e.point);
       if (f?.layer.id !== ID.vert) return;
@@ -413,8 +474,10 @@ export function MapView(props: Props) {
         features: rendered.current.lines.features.map((f) => {
           if (f.properties.key !== d.key) return f;
           const coords = f.geometry.coordinates.slice();
-          if (d.kind === 'vertex') coords[d.index] = ll;
-          else coords.splice(d.index, 0, ll);
+          // La portion [from … to] passe par le curseur (étapes recalculées au relâchement).
+          const keepBefore = d.kind === 'vertex' && d.from === d.index ? d.index : d.from + 1;
+          const keepAfter = d.kind === 'vertex' && d.to === d.index ? d.index + 1 : d.to;
+          coords.splice(keepBefore, keepAfter - keepBefore, ll);
           return { ...f, geometry: { type: 'LineString', coordinates: coords } };
         }),
       });
@@ -459,8 +522,18 @@ export function MapView(props: Props) {
       else if (isOwnWaypoint(f)) kind = 'wpt';
       else return;
       e.preventDefault(); // empêche le déplacement de la carte pendant ce geste
-      const p = f.properties as { key?: string; index: number };
-      drag = { kind, key: p.key ?? '', index: p.index, startX: e.point.x, startY: e.point.y, moved: false, lngLat: null };
+      const p = f.properties as { key?: string; index: number; from?: number; to?: number };
+      drag = {
+        kind,
+        key: p.key ?? '',
+        index: p.index,
+        from: p.from ?? p.index,
+        to: p.to ?? p.index,
+        startX: e.point.x,
+        startY: e.point.y,
+        moved: false,
+        lngLat: null,
+      };
       canvas.style.cursor = 'grabbing';
       // Sur le document : le geste est suivi même hors de la carte.
       document.addEventListener('pointermove', onDragMove);
@@ -524,7 +597,7 @@ export function MapView(props: Props) {
     const map = mapRef.current;
     if (map?.getSource(ID.lines)) refreshData(map);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [docs, selectedId, tool, selectedPoint]);
+  }, [docs, selectedId, tool, selectedPoint, props.showKm, props.renderVersion]);
 
   useEffect(() => {
     const map = mapRef.current;

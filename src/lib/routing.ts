@@ -5,7 +5,6 @@
  */
 import type { GpxPoint } from './gpx/types';
 import type { LngLat } from './gpx/edit';
-import { haversine } from './gpx/stats';
 
 const BROUTER_URL = 'https://brouter.de/brouter';
 const TIMEOUT_MS = 20000;
@@ -15,23 +14,35 @@ export interface RoutingProfile {
   label: string;
   /** Profil BRouter ; null pour une ligne droite (pas de calcul) */
   brouter: string | null;
+  /** Réglages du profil BRouter, passés dans l'URL (`profile:nom=valeur`) */
+  params?: Record<string, string | number>;
 }
 
 export const ROUTING_PROFILES: RoutingProfile[] = [
   { id: 'straight', label: 'Ligne droite', brouter: null },
+  {
+    // Pas de profil « course » sur le serveur public : profil randonnée réglé pour
+    // éviter les sentiers techniques (au-delà de T2) et préférer les chemins roulants.
+    id: 'running',
+    label: 'Course à pied',
+    brouter: 'hiking-mountain',
+    params: { SAC_scale_limit: 2, SAC_scale_preferred: 0, hiking_routes_preference: 0 },
+  },
   { id: 'hiking', label: 'Randonnée', brouter: 'hiking-mountain' },
-  { id: 'bike', label: 'Vélo', brouter: 'trekking' },
   { id: 'mtb', label: 'VTT', brouter: 'mtb' },
   { id: 'road-bike', label: 'Vélo route', brouter: 'fastbike' },
-  { id: 'car', label: 'Voiture', brouter: 'car-fast' },
 ];
 
-export const DEFAULT_ROUTING_ID = 'hiking';
+export const DEFAULT_ROUTING_ID = 'running';
 
+/** Profil par identifiant ; undefined s'il n'existe pas (ou plus). */
+export function routingProfileById(id: string | null | undefined): RoutingProfile | undefined {
+  return ROUTING_PROFILES.find((p) => p.id === id);
+}
+
+/** Profil par identifiant, ou le profil par défaut. */
 export function getRoutingProfile(id: string | null): RoutingProfile {
-  return (
-    ROUTING_PROFILES.find((p) => p.id === id) ?? ROUTING_PROFILES.find((p) => p.id === DEFAULT_ROUTING_ID)!
-  );
+  return routingProfileById(id) ?? routingProfileById(DEFAULT_ROUTING_ID)!;
 }
 
 export class RoutingError extends Error {}
@@ -52,12 +63,16 @@ function explain(message: string, status: number): string {
 export async function fetchRoute(
   from: LngLat,
   to: LngLat,
-  brouterProfile: string,
+  profile: RoutingProfile,
   signal?: AbortSignal,
 ): Promise<GpxPoint[]> {
+  if (!profile.brouter) throw new RoutingError('Ce profil ne calcule pas d\'itinéraire');
+  const params = Object.entries(profile.params ?? {})
+    .map(([k, v]) => `&profile:${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`)
+    .join('');
   const url =
     `${BROUTER_URL}?lonlats=${fmt(from)}|${fmt(to)}` +
-    `&profile=${encodeURIComponent(brouterProfile)}&alternativeidx=0&format=geojson`;
+    `&profile=${encodeURIComponent(profile.brouter)}${params}&alternativeidx=0&format=geojson`;
 
   const timeout = AbortSignal.timeout(TIMEOUT_MS);
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -81,15 +96,4 @@ export async function fetchRoute(
     throw new RoutingError("Réponse inattendue du service d'itinéraire");
   }
   return coords.map(([lon, lat, ele]) => (Number.isFinite(ele) ? { lat, lon, ele } : { lat, lon }));
-}
-
-/**
- * Retire de l'itinéraire le point qui double le point d'ancrage (début ou fin selon
- * le sens), pour ne pas créer de doublon à la jonction avec la trace existante.
- */
-export function dropAnchorDuplicate(route: GpxPoint[], anchor: LngLat, atStart: boolean): GpxPoint[] {
-  const [lon, lat] = anchor;
-  const end = atStart ? route[route.length - 1] : route[0];
-  if (!end || haversine(end, { lat, lon }) > 1) return route;
-  return atStart ? route.slice(0, -1) : route.slice(1);
 }

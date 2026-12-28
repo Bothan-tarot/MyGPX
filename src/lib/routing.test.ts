@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { dropAnchorDuplicate, fetchRoute, getRoutingProfile, RoutingError } from './routing';
+import { fetchRoute, getRoutingProfile, routingProfileById, RoutingError } from './routing';
 import { appendPoints, createDocument, getLine } from './gpx/edit';
+
+const hiking = routingProfileById('hiking')!;
+const running = routingProfileById('running')!;
 
 function mockFetch(body: string, status = 200) {
   const fn = vi.fn(async () => new Response(body, { status }));
@@ -23,7 +26,7 @@ const GEOJSON = JSON.stringify({
 describe('fetchRoute', () => {
   it('construit la requête et lit les points avec altitude', async () => {
     const fetchFn = mockFetch(GEOJSON);
-    const pts = await fetchRoute([6.1, 45.1], [6.3, 45.3], 'hiking-mountain');
+    const pts = await fetchRoute([6.1, 45.1], [6.3, 45.3], hiking);
     expect(pts).toEqual([
       { lon: 6.1, lat: 45.1, ele: 448 },
       { lon: 6.2, lat: 45.2, ele: 460 },
@@ -35,18 +38,29 @@ describe('fetchRoute', () => {
     expect(url).toContain('format=geojson');
   });
 
+  it('transmet les réglages du profil course à pied', async () => {
+    const fetchFn = mockFetch(GEOJSON);
+    await fetchRoute([6.1, 45.1], [6.3, 45.3], running);
+    const url = String((fetchFn.mock.calls[0] as unknown[])[0]);
+    expect(url).toContain('profile=hiking-mountain&profile:SAC_scale_limit=2&profile:SAC_scale_preferred=0');
+  });
+
+  it('refuse un profil sans calcul', async () => {
+    await expect(fetchRoute([0, 0], [1, 1], routingProfileById('straight')!)).rejects.toThrow(RoutingError);
+  });
+
   it('traduit les erreurs du serveur', async () => {
     mockFetch('from-position not mapped in existing datafile', 400);
-    await expect(fetchRoute([0, 0], [1, 1], 'trekking')).rejects.toThrow(/Aucune route/);
+    await expect(fetchRoute([0, 0], [1, 1], hiking)).rejects.toThrow(/Aucune route/);
     mockFetch('datafile W30_N40.rd5 not found', 400);
-    await expect(fetchRoute([0, 0], [1, 1], 'trekking')).rejects.toThrow(/non couverte/);
+    await expect(fetchRoute([0, 0], [1, 1], hiking)).rejects.toThrow(/non couverte/);
     mockFetch('', 500);
-    await expect(fetchRoute([0, 0], [1, 1], 'trekking')).rejects.toThrow(RoutingError);
+    await expect(fetchRoute([0, 0], [1, 1], hiking)).rejects.toThrow(RoutingError);
   });
 
   it('signale un service injoignable', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('Failed to fetch'))));
-    await expect(fetchRoute([0, 0], [1, 1], 'trekking')).rejects.toThrow(/injoignable/);
+    await expect(fetchRoute([0, 0], [1, 1], hiking)).rejects.toThrow(/injoignable/);
   });
 });
 
@@ -56,13 +70,6 @@ describe('jonction avec la trace', () => {
     { lon: 6.2, lat: 45.2 },
     { lon: 6.3, lat: 45.3 },
   ];
-
-  it("retire le doublon du point d'ancrage", () => {
-    expect(dropAnchorDuplicate(route, [6.1, 45.1], false)).toHaveLength(2);
-    expect(dropAnchorDuplicate(route, [6.3, 45.3], true)).toEqual(route.slice(0, 2));
-    // Ancrage loin de la route (point posé hors chemin) : on garde la jonction.
-    expect(dropAnchorDuplicate(route, [6.0, 45.0], false)).toHaveLength(3);
-  });
 
   it('ajoute un itinéraire en fin ou en début de trace', () => {
     const doc = appendPoints(createDocument(), null, [{ lon: 6, lat: 45 }]).doc;
@@ -78,7 +85,8 @@ describe('jonction avec la trace', () => {
 
 describe('profils', () => {
   it('profil inconnu → profil par défaut', () => {
-    expect(getRoutingProfile('inexistant').id).toBe('hiking');
+    expect(getRoutingProfile('inexistant').id).toBe('running');
+    expect(getRoutingProfile('car').id).toBe('running'); // ancien profil retiré
     expect(getRoutingProfile('straight').brouter).toBeNull();
   });
 });

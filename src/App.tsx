@@ -6,7 +6,18 @@ import { ElevationProfile } from './components/ElevationProfile';
 import { EditToolbar } from './components/EditToolbar';
 import { SimplifyPanel } from './components/SimplifyPanel';
 import { RoutingPanel } from './components/RoutingPanel';
-import { dropAnchorDuplicate, fetchRoute, getRoutingProfile, RoutingError } from './lib/routing';
+import { NewTrackDialog } from './components/NewTrackDialog';
+import { paletteColor } from './lib/colors';
+import { fetchRoute, getRoutingProfile, routingProfileById, RoutingError } from './lib/routing';
+import {
+  deleteControlPoint,
+  extendLine,
+  insertControlPoint,
+  isControl,
+  isRoutedInsert,
+  moveControlPoint,
+  type Router,
+} from './lib/gpx/control';
 import { getBasemap } from './lib/basemaps';
 import { pickGpxFiles, readFileList, saveGpxFile, type LoadedFile } from './lib/fileio';
 import { parseGpx } from './lib/gpx/parse';
@@ -14,7 +25,6 @@ import { serializeGpx } from './lib/gpx/serialize';
 import { computeBounds, computeProfile, computeStats, getLines, type ProfilePoint } from './lib/gpx/stats';
 import {
   addWaypoint,
-  appendPoint,
   appendPoints,
   canMergeTracks,
   countTrackPoints,
@@ -25,6 +35,7 @@ import {
   getLine,
   getPoint,
   insertPoint,
+  setLine,
   keyToRef,
   mergeTracks,
   movePoint,
@@ -39,12 +50,12 @@ import {
   type LngLat,
   type PointRef,
 } from './lib/gpx/edit';
-import type { GpxDocument } from './lib/gpx/types';
+import type { GpxDocument, GpxPoint } from './lib/gpx/types';
 import { useHistory } from './lib/useHistory';
 
-const PALETTE = ['#e11d48', '#2563eb', '#16a34a', '#d97706', '#7c3aed', '#0891b2', '#db2777', '#65a30d'];
 const BASEMAP_KEY = 'mygpx.basemap';
 const ROUTING_KEY = 'mygpx.routing';
+const KM_KEY = 'mygpx.showKm';
 const DEFAULT_TOLERANCE = 5; // m
 
 /** Couleur et visibilité ne font pas partie de l'historique : on les conserve à l'annulation. */
@@ -58,7 +69,7 @@ function carryUiState(restored: GpxDocument[], current: GpxDocument[]): GpxDocum
 
 const HINTS: Record<Exclude<Tool, 'none'>, string> = {
   edit: 'Glisser : déplacer un point · glisser une poignée : insérer · clic droit / Suppr : supprimer',
-  draw: 'Cliquez pour ajouter des points · Échap pour terminer',
+  draw: 'Cliquez pour ajouter des points · clic droit ou Échap pour terminer',
   cut: 'Cliquez sur un point pour couper la trace en deux',
   waypoint: 'Cliquez pour placer un point de passage',
 };
@@ -85,6 +96,9 @@ export default function App() {
   const [zoom, setZoom] = useState(5);
   const [routingId, setRoutingId] = useState(() => getRoutingProfile(localStorage.getItem(ROUTING_KEY)).id);
   const [routingBusy, setRoutingBusy] = useState(false);
+  const [renderVersion, setRenderVersion] = useState(0);
+  const [creating, setCreating] = useState(false);
+  const [showKm, setShowKm] = useState(() => localStorage.getItem(KM_KEY) !== '0');
   const routingAbort = useRef<AbortController | null>(null);
   // Documents à jour, lus à la fin d'un calcul d'itinéraire (asynchrone).
   const docsRef = useRef(docs);
@@ -146,9 +160,102 @@ export default function App() {
     [commit, selectedId],
   );
 
+  /**
+   * Exécute un calcul d'itinéraire (une ou plusieurs requêtes), puis applique son
+   * résultat s'il n'a pas été annulé entre-temps. Une seule opération à la fois.
+   */
+  const runRouting = async (task: (router: Router) => Promise<(() => void) | void>) => {
+    const controller = new AbortController();
+    routingAbort.current = controller;
+    setRoutingBusy(true);
+    const router: Router = async (from, to, profileId) => {
+      const profile = routingProfileById(profileId);
+      return profile?.brouter ? fetchRoute(from, to, profile, controller.signal) : null;
+    };
+    try {
+      const apply = await task(router);
+      if (controller.signal.aborted) return;
+      apply?.();
+      setErrors([]);
+    } catch (e) {
+      if (controller.signal.aborted) return;
+      setErrors([e instanceof RoutingError ? e.message : `Itinéraire impossible : ${String(e)}`]);
+      setRenderVersion((v) => v + 1); // efface l'aperçu du glisser resté sur la carte
+    } finally {
+      if (routingAbort.current === controller) routingAbort.current = null;
+      setRoutingBusy(false);
+    }
+  };
+
+  /** Remplace une polyligne du document sélectionné par le résultat d'un recalcul. */
+  const rerouteLine = (ref: LineRef, compute: (line: GpxPoint[], router: Router) => Promise<GpxPoint[]>) => {
+    const docId = selectedId;
+    const line = selected && getLine(selected, ref);
+    if (!docId || !line) return;
+    setSelectedPoint(null);
+    void runRouting(async (router) => {
+      const next = await compute(line, router);
+      return () => {
+        const doc = docsRef.current.find((d) => d.id === docId);
+        if (doc) commitDoc(setLine(doc, ref, next));
+      };
+    });
+  };
+
+  /** Ajoute une étape au tracé (calculée selon le profil choisi, ou en ligne droite). */
+  const appendStep = (target: LngLat) => {
+    if (!selected) return;
+    const { ref, atStart, anchor } = drawTarget;
+    const profile = getRoutingProfile(routingId);
+    const select = (r: LineRef, line: GpxPoint[]) =>
+      setSelectedPoint({ key: refToKey(r), index: atStart ? 0 : line.length - 1 });
+
+    // Premier point d'une trace : posé tel quel, comme point de contrôle.
+    if (!anchor || !ref) {
+      const r = appendPoints(selected, ref, [{ lon: target[0], lat: target[1], ctrl: profile.id }], atStart);
+      commitDoc(r.doc);
+      setSelectedPoint({ key: refToKey(r.ref), index: r.index });
+      return;
+    }
+    const line = getLine(selected, ref) ?? [];
+    if (!profile.brouter) {
+      const next = extendLine(line, null, target, profile.id, atStart);
+      commitDoc(setLine(selected, ref, next));
+      select(ref, next);
+      return;
+    }
+    const docId = selected.id;
+    void runRouting(async () => {
+      const controller = routingAbort.current!;
+      const leg = await fetchRoute(atStart ? target : anchor, atStart ? anchor : target, profile, controller.signal);
+      return () => {
+        const doc = docsRef.current.find((d) => d.id === docId);
+        const current = doc && getLine(doc, ref);
+        if (!doc || !current) return;
+        const next = extendLine(current, leg, target, profile.id, atStart);
+        commitDoc(setLine(doc, ref, next));
+        select(ref, next);
+      };
+    });
+  };
+
+  /** Supprime un point ; un point de contrôle entraîne le recalcul de l'étape qui le remplace. */
+  const removePoint = (ref: LineRef, index: number) => {
+    const line = selected && getLine(selected, ref);
+    if (!line) return;
+    if (isControl(line[index])) rerouteLine(ref, (l, router) => deleteControlPoint(l, index, router));
+    else {
+      updateSelected((d) => deletePoint(d, ref, index));
+      setSelectedPoint(null);
+    }
+  };
+
   const handleEdit = (edit: MapEdit) => {
     if (!selected) return;
+    // Pendant un calcul d'itinéraire, seules la sélection et la fin du tracé restent possibles.
+    if (routingBusy && !['select-point', 'clear-selection', 'finish-draw'].includes(edit.type)) return;
     const ref = 'key' in edit ? keyToRef(edit.key) : null;
+    const line = ref ? getLine(selected, ref) : undefined;
     switch (edit.type) {
       case 'select-point':
         setSelectedPoint({ key: edit.key, index: edit.index });
@@ -156,20 +263,26 @@ export default function App() {
       case 'clear-selection':
         setSelectedPoint(null);
         break;
+      case 'finish-draw':
+        setTool('edit');
+        break;
       case 'move':
-        if (ref) updateSelected((d) => movePoint(d, ref, edit.index, edit.lngLat));
+        if (!ref || !line) break;
+        if (isControl(line[edit.index])) {
+          rerouteLine(ref, (l, router) => moveControlPoint(l, edit.index, edit.lngLat, router));
+        } else updateSelected((d) => movePoint(d, ref, edit.index, edit.lngLat));
         break;
       case 'insert':
-        if (ref) {
+        if (!ref || !line) break;
+        if (isRoutedInsert(line, edit.index)) {
+          rerouteLine(ref, (l, router) => insertControlPoint(l, edit.index, edit.lngLat, router));
+        } else {
           updateSelected((d) => insertPoint(d, ref, edit.index, edit.lngLat));
           setSelectedPoint({ key: edit.key, index: edit.index });
         }
         break;
       case 'delete':
-        if (ref) {
-          updateSelected((d) => deletePoint(d, ref, edit.index));
-          setSelectedPoint(null);
-        }
+        if (ref) removePoint(ref, edit.index);
         break;
       case 'split':
         if (ref) {
@@ -177,19 +290,9 @@ export default function App() {
           setSelectedPoint(null);
         }
         break;
-      case 'append': {
-        if (routingBusy) break; // un clic à la fois pendant un calcul d'itinéraire
-        const profile = getRoutingProfile(routingId);
-        // Premier point d'une trace, ou ligne droite : pas de calcul d'itinéraire.
-        if (!profile.brouter || !drawTarget.anchor) {
-          const r = appendPoint(selected, drawTarget.ref, edit.lngLat, drawTarget.atStart);
-          commitDoc(r.doc);
-          setSelectedPoint({ key: refToKey(r.ref), index: r.index });
-        } else {
-          void appendRoute(edit.lngLat, profile.brouter);
-        }
+      case 'append':
+        appendStep(edit.lngLat);
         break;
-      }
       case 'add-waypoint':
         updateSelected((d) => addWaypoint(d, edit.lngLat, `Point ${d.waypoints.length + 1}`));
         break;
@@ -205,43 +308,20 @@ export default function App() {
     }
   };
 
-  /** Calcule l'itinéraire depuis le point d'ancrage jusqu'au clic, puis l'ajoute en une étape. */
-  const appendRoute = async (target: LngLat, brouterProfile: string) => {
-    const { ref, atStart, anchor } = drawTarget;
-    if (!selected || !anchor) return;
-    const docId = selected.id;
-    const controller = new AbortController();
-    routingAbort.current = controller;
-    setRoutingBusy(true);
-    try {
-      const route = await fetchRoute(atStart ? target : anchor, atStart ? anchor : target, brouterProfile, controller.signal);
-      const doc = docsRef.current.find((d) => d.id === docId);
-      if (!doc || controller.signal.aborted) return;
-      const r = appendPoints(doc, ref, dropAnchorDuplicate(route, anchor, atStart), atStart);
-      commitDoc(r.doc);
-      setSelectedPoint({ key: refToKey(r.ref), index: r.index });
-      setErrors([]);
-    } catch (e) {
-      if (controller.signal.aborted) return;
-      setErrors([e instanceof RoutingError ? e.message : `Itinéraire impossible : ${String(e)}`]);
-    } finally {
-      if (routingAbort.current === controller) routingAbort.current = null;
-      setRoutingBusy(false);
-    }
-  };
-
   const handleRoutingChange = (id: string) => {
     setRoutingId(id);
     localStorage.setItem(ROUTING_KEY, id);
   };
 
-  const deleteSelectedPoint = useCallback(() => {
+  const handleShowKm = (show: boolean) => {
+    setShowKm(show);
+    localStorage.setItem(KM_KEY, show ? '1' : '0');
+  };
+
+  const deleteSelectedPoint = () => {
     const ref = selectedPoint && keyToRef(selectedPoint.key);
-    if (!ref || !selectedPoint) return;
-    const index = selectedPoint.index;
-    updateSelected((d) => deletePoint(d, ref, index));
-    setSelectedPoint(null);
-  }, [selectedPoint, updateSelected]);
+    if (ref && selectedPoint && !routingBusy) removePoint(ref, selectedPoint.index);
+  };
 
   const handleTool = (t: Tool) => {
     setTool(t);
@@ -287,7 +367,7 @@ export default function App() {
     files.forEach((f, i) => {
       try {
         const doc = parseGpx(f.text, f.name);
-        doc.color = PALETTE[(docs.length + i) % PALETTE.length];
+        doc.color = paletteColor(docs.length + i);
         parsed.push(doc);
       } catch (e) {
         errs.push(e instanceof Error ? e.message : `${f.name} : erreur inconnue`);
@@ -300,12 +380,28 @@ export default function App() {
     fitTo(parsed);
   };
 
-  const handleNew = () => {
-    const doc = createDocument('Nouvelle trace');
-    doc.color = PALETTE[docs.length % PALETTE.length];
+  /** Nom proposé pour une nouvelle trace : « Nouvelle trace », puis « Nouvelle trace 2 », etc. */
+  const suggestedName = () => {
+    const names = new Set(docs.map((d) => d.metadata.name));
+    let name = 'Nouvelle trace';
+    for (let n = 2; names.has(name); n++) name = `Nouvelle trace ${n}`;
+    return name;
+  };
+
+  const handleCreate = (name: string, color: string) => {
+    const doc = createDocument(name);
+    doc.color = color;
     commit((prev) => [...prev, doc]);
     setSelectedId(doc.id);
     setTool('draw');
+    setCreating(false);
+  };
+
+  const handleSetAllVisible = (visible: boolean) => replace((prev) => prev.map((d) => ({ ...d, visible })));
+
+  const handleSolo = (id: string) => {
+    replace((prev) => prev.map((d) => ({ ...d, visible: d.id === id })));
+    setSelectedId(id);
   };
 
   const handleOpen = async () => {
@@ -354,6 +450,7 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (creating) return; // la fenêtre de création gère son propre clavier
       const target = e.target as HTMLElement | null;
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
       const mod = e.ctrlKey || e.metaKey;
@@ -401,7 +498,7 @@ export default function App() {
 
   let hint: string | null = tool !== 'none' ? HINTS[tool] : null;
   if (tool === 'draw' && getRoutingProfile(routingId).brouter && drawTarget.anchor) {
-    hint = 'Cliquez : le tracé suit les routes et sentiers · Échap pour terminer';
+    hint = 'Cliquez : le tracé suit les chemins · clic droit ou Échap pour terminer';
   }
   if (routingBusy) hint = "Calcul de l'itinéraire…";
   if ((tool === 'edit' || tool === 'cut') && zoom < VERTEX_MIN_ZOOM) hint = 'Zoomez pour afficher les points de la trace';
@@ -422,13 +519,15 @@ export default function App() {
         docs={docs}
         selectedId={selectedId}
         selectedStats={stats}
-        onNew={handleNew}
+        onNew={() => setCreating(true)}
         onOpen={handleOpen}
         onExport={handleExport}
         onSelect={setSelectedId}
         onZoom={(id) => fitTo(docs.filter((d) => d.id === id))}
         onUpdate={handleUiUpdate}
         onRemove={handleRemove}
+        onSetAllVisible={handleSetAllVisible}
+        onSolo={handleSolo}
         onRename={handleRename}
       />
 
@@ -446,6 +545,8 @@ export default function App() {
             onSelect={setSelectedId}
             onEdit={handleEdit}
             onZoom={setZoom}
+            showKm={showKm}
+            renderVersion={renderVersion}
           />
 
           {selected && (
@@ -487,9 +588,27 @@ export default function App() {
             </div>
           )}
 
-          <BasemapSwitcher value={basemap} onChange={handleBasemap} />
+          <div className="map-controls-right">
+            <button
+              className={showKm ? 'map-toggle active' : 'map-toggle'}
+              aria-pressed={showKm}
+              title="Afficher les bornes kilométriques des traces affichées"
+              onClick={() => handleShowKm(!showKm)}
+            >
+              Bornes km
+            </button>
+            <BasemapSwitcher value={basemap} onChange={handleBasemap} />
+          </div>
           {hint && <div className="map-hint">{hint}</div>}
           {dragging && <div className="drop-overlay">Déposez vos fichiers GPX</div>}
+          {creating && (
+            <NewTrackDialog
+              defaultName={suggestedName()}
+              defaultColor={paletteColor(docs.length)}
+              onCreate={handleCreate}
+              onCancel={() => setCreating(false)}
+            />
+          )}
         </div>
         {shown && (
           <ElevationProfile

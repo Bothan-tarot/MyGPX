@@ -140,3 +140,35 @@ export function computeBounds(docs: GpxDocument[]): Bounds | null {
   }
   return Number.isFinite(w) ? [w, s, e, n] : null;
 }
+
+export interface KmPoint {
+  /** Distance depuis le départ, en kilomètres */
+  km: number;
+  lat: number;
+  lon: number;
+}
+
+/** Positions des bornes kilométriques (une tous les `stepMeters`), interpolées sur la trace. */
+export function kilometerPoints(lines: GpxPoint[][], stepMeters = 1000): KmPoint[] {
+  const out: KmPoint[] = [];
+  let d = 0;
+  let next = stepMeters;
+  for (const line of lines) {
+    for (let i = 1; i < line.length; i++) {
+      const a = line[i - 1];
+      const b = line[i];
+      const seg = haversine(a, b);
+      while (seg > 0 && d + seg >= next) {
+        const t = (next - d) / seg;
+        out.push({
+          km: Math.round(next / 1000 * 1000) / 1000,
+          lat: a.lat + (b.lat - a.lat) * t,
+          lon: a.lon + (b.lon - a.lon) * t,
+        });
+        next += stepMeters;
+      }
+      d += seg;
+    }
+  }
+  return out;
+}
