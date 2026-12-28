@@ -1,0 +1,562 @@
+import { useEffect, useRef } from 'react';
+import {
+  Map as MlMap,
+  NavigationControl,
+  Popup,
+  ScaleControl,
+  setWorkerUrl,
+  type GeoJSONSource,
+  type MapGeoJSONFeature,
+  type PointLike,
+} from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
+import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
+import type { FeatureCollection, LineString, Point } from 'geojson';
+import type { GpxDocument } from '../lib/gpx/types';
+import type { Bounds, ProfilePoint } from '../lib/gpx/stats';
+import type { Basemap } from '../lib/basemaps';
+import { getPoint, type LngLat, type PointRef } from '../lib/gpx/edit';
+import {
+  docsToLines,
+  docsToWaypoints,
+  docToMidpoints,
+  docToVertices,
+  pointFeature,
+  type LineProps,
+  type WaypointProps,
+} from '../lib/gpx/geojson';
+
+// MapLibre 6 cherche son worker à côté de son propre module, ce qui casse une fois
+// regroupé par Vite : on lui indique explicitement le fichier (copié par Vite au build).
+setWorkerUrl(maplibreWorkerUrl);
+
+export type Tool = 'none' | 'edit' | 'draw' | 'cut' | 'waypoint';
+
+/** Actions d'édition émises par la carte ; App les applique au document sélectionné. */
+export type MapEdit =
+  | { type: 'move'; key: string; index: number; lngLat: LngLat }
+  | { type: 'insert'; key: string; index: number; lngLat: LngLat }
+  | { type: 'delete'; key: string; index: number }
+  | { type: 'split'; key: string; index: number }
+  | { type: 'append'; lngLat: LngLat }
+  | { type: 'select-point'; key: string; index: number }
+  | { type: 'clear-selection' }
+  | { type: 'add-waypoint'; lngLat: LngLat }
+  | { type: 'move-waypoint'; index: number; lngLat: LngLat }
+  | { type: 'rename-waypoint'; index: number; name: string }
+  | { type: 'delete-waypoint'; index: number };
+
+export interface FitRequest {
+  bounds: Bounds;
+  /** Change à chaque demande, pour pouvoir recentrer deux fois sur la même emprise */
+  key: number;
+}
+
+interface Props {
+  docs: GpxDocument[];
+  selectedId: string | null;
+  basemap: Basemap;
+  hover: ProfilePoint | null;
+  fitRequest: FitRequest | null;
+  tool: Tool;
+  selectedPoint: PointRef | null;
+  /** Point auquel le prochain clic en mode « Tracer » sera relié */
+  drawAnchor: LngLat | null;
+  onSelect: (docId: string) => void;
+  onEdit: (edit: MapEdit) => void;
+  onZoom: (zoom: number) => void;
+}
+
+/** En dessous de ce zoom, les sommets ne sont pas affichés (trop denses pour être utiles). */
+export const VERTEX_MIN_ZOOM = 11;
+const MIDPOINT_MIN_ZOOM = 13;
+const HIT_RADIUS = 6; // px
+
+const ID = {
+  lines: 'mygpx-lines',
+  casing: 'mygpx-lines-casing',
+  rubber: 'mygpx-rubber',
+  mid: 'mygpx-midpoints',
+  vert: 'mygpx-vertices',
+  selVert: 'mygpx-selected-vertex',
+  wpt: 'mygpx-waypoints',
+  hover: 'mygpx-hover',
+} as const;
+
+const EMPTY: FeatureCollection = { type: 'FeatureCollection', features: [] };
+
+/** Ajoute nos sources/couches. À rappeler après chaque changement de fond de carte. */
+function addOverlay(map: MlMap) {
+  if (map.getSource(ID.lines)) return;
+  for (const id of [ID.lines, ID.rubber, ID.mid, ID.vert, ID.selVert, ID.wpt, ID.hover]) {
+    map.addSource(id, { type: 'geojson', data: EMPTY });
+  }
+  const round = { 'line-join': 'round', 'line-cap': 'round' } as const;
+
+  map.addLayer({
+    id: ID.casing,
+    type: 'line',
+    source: ID.lines,
+    layout: round,
+    paint: { 'line-color': '#ffffff', 'line-width': ['case', ['get', 'selected'], 9, 6], 'line-opacity': 0.85 },
+  });
+  map.addLayer({
+    id: ID.lines,
+    type: 'line',
+    source: ID.lines,
+    layout: round,
+    paint: { 'line-color': ['get', 'color'], 'line-width': ['case', ['get', 'selected'], 5, 3] },
+  });
+  map.addLayer({
+    id: ID.rubber,
+    type: 'line',
+    source: ID.rubber,
+    layout: round,
+    paint: { 'line-color': '#111827', 'line-width': 2, 'line-dasharray': [2, 2] },
+  });
+  map.addLayer({
+    id: ID.mid,
+    type: 'circle',
+    source: ID.mid,
+    minzoom: MIDPOINT_MIN_ZOOM,
+    paint: {
+      'circle-radius': 4,
+      'circle-color': '#ffffff',
+      'circle-opacity': 0.7,
+      'circle-stroke-color': '#111827',
+      'circle-stroke-width': 1,
+      'circle-stroke-opacity': 0.5,
+    },
+  });
+  map.addLayer({
+    id: ID.vert,
+    type: 'circle',
+    source: ID.vert,
+    minzoom: VERTEX_MIN_ZOOM,
+    paint: {
+      'circle-radius': 5,
+      'circle-color': '#ffffff',
+      'circle-stroke-color': '#111827',
+      'circle-stroke-width': 2,
+    },
+  });
+  map.addLayer({
+    id: ID.selVert,
+    type: 'circle',
+    source: ID.selVert,
+    paint: {
+      'circle-radius': 7,
+      'circle-color': '#facc15',
+      'circle-stroke-color': '#111827',
+      'circle-stroke-width': 2,
+    },
+  });
+  map.addLayer({
+    id: ID.wpt,
+    type: 'circle',
+    source: ID.wpt,
+    paint: {
+      'circle-radius': 7,
+      'circle-color': ['get', 'color'],
+      'circle-stroke-color': '#ffffff',
+      'circle-stroke-width': 2,
+    },
+  });
+  map.addLayer({
+    id: ID.hover,
+    type: 'circle',
+    source: ID.hover,
+    paint: {
+      'circle-radius': 7,
+      'circle-color': '#111827',
+      'circle-stroke-color': '#ffffff',
+      'circle-stroke-width': 3,
+    },
+  });
+}
+
+function setData(map: MlMap, sourceId: string, data: FeatureCollection) {
+  (map.getSource(sourceId) as GeoJSONSource | undefined)?.setData(data);
+}
+
+interface DragState {
+  kind: 'vertex' | 'mid' | 'wpt';
+  key: string;
+  index: number;
+  startX: number;
+  startY: number;
+  moved: boolean;
+  lngLat: LngLat | null;
+}
+
+export function MapView(props: Props) {
+  const { docs, selectedId, basemap, hover, fitRequest, tool, selectedPoint, drawAnchor } = props;
+  const containerRef = useRef<HTMLDivElement>(null);
+  const mapRef = useRef<MlMap | null>(null);
+  const basemapIdRef = useRef<string | null>(null);
+
+  // Dernières props, lues par les gestionnaires MapLibre (évite les closures périmées).
+  const latest = useRef(props);
+  latest.current = props;
+
+  // Dernières données envoyées à la carte, modifiées directement pendant un glisser
+  // (aperçu fluide sans re-rendu React ; App n'est notifiée qu'au relâchement).
+  const rendered = useRef<{
+    lines: FeatureCollection<LineString, LineProps>;
+    wpt: FeatureCollection<Point, WaypointProps>;
+  }>({ lines: { type: 'FeatureCollection', features: [] }, wpt: { type: 'FeatureCollection', features: [] } });
+
+  const refreshData = (map: MlMap) => {
+    const { docs, selectedId, tool, selectedPoint } = latest.current;
+    const sel = docs.find((d) => d.id === selectedId);
+    const editing = sel && sel.visible && tool !== 'none' ? sel : undefined;
+
+    rendered.current.lines = docsToLines(docs, selectedId);
+    rendered.current.wpt = docsToWaypoints(docs);
+    setData(map, ID.lines, rendered.current.lines);
+    setData(map, ID.wpt, rendered.current.wpt);
+    setData(map, ID.vert, editing ? docToVertices(editing) : EMPTY);
+    setData(map, ID.mid, editing && tool === 'edit' ? docToMidpoints(editing) : EMPTY);
+    const sp = editing && selectedPoint ? getPoint(editing, selectedPoint) : undefined;
+    setData(map, ID.selVert, sp ? pointFeature([sp.lon, sp.lat]) : EMPTY);
+  };
+
+  const refreshHover = (map: MlMap) => {
+    const h = latest.current.hover;
+    setData(map, ID.hover, h ? pointFeature([h.lon, h.lat]) : EMPTY);
+  };
+
+  // Création de la carte et des interactions (une seule fois)
+  useEffect(() => {
+    const map = new MlMap({
+      container: containerRef.current!,
+      style: basemap.style,
+      center: [2.5, 46.6],
+      zoom: 5,
+      attributionControl: { compact: true },
+    });
+    basemapIdRef.current = basemap.id;
+    mapRef.current = map;
+    const canvas = map.getCanvas();
+    // Accès pour les tests de bout en bout (mode développement uniquement).
+    if (import.meta.env.DEV) (window as unknown as { __mygpxMap?: MlMap }).__mygpxMap = map;
+
+    map.addControl(new NavigationControl(), 'top-left');
+    map.addControl(new ScaleControl({ unit: 'metric' }), 'bottom-left');
+
+    map.on('style.load', () => {
+      addOverlay(map);
+      refreshData(map);
+      refreshHover(map);
+    });
+    map.on('zoomend', () => latest.current.onZoom(map.getZoom()));
+
+    /**
+     * Élément sous le curseur (avec une petite tolérance). Parmi les points (sommets,
+     * poignées, points de passage), le plus proche l'emporte : quand les sommets sont
+     * serrés, une poignée d'insertion reste ainsi attrapable. Sinon, une ligne.
+     */
+    const hit = (p: { x: number; y: number }): MapGeoJSONFeature | undefined => {
+      const pointLayers: string[] = [ID.wpt, ID.vert, ID.mid];
+      const layers = [...pointLayers, ID.lines].filter((id) => map.getLayer(id));
+      if (!layers.length) return undefined;
+      const box: [PointLike, PointLike] = [
+        [p.x - HIT_RADIUS, p.y - HIT_RADIUS],
+        [p.x + HIT_RADIUS, p.y + HIT_RADIUS],
+      ];
+      const features = map.queryRenderedFeatures(box, { layers });
+      let best: MapGeoJSONFeature | undefined;
+      let bestDist = Infinity;
+      for (const f of features) {
+        if (!pointLayers.includes(f.layer.id) || f.geometry.type !== 'Point') continue;
+        const q = map.project(f.geometry.coordinates as LngLat);
+        // Léger avantage aux points de passage, dessinés au-dessus et plus gros.
+        const dist = Math.hypot(q.x - p.x, q.y - p.y) - (f.layer.id === ID.wpt ? 3 : 0);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = f;
+        }
+      }
+      return best ?? features.find((f) => f.layer.id === ID.lines);
+    };
+
+    const isOwnWaypoint = (f: MapGeoJSONFeature) =>
+      f.layer.id === ID.wpt && f.properties.docId === latest.current.selectedId;
+
+    // ----- Popups des points de passage -----
+
+    let popup: Popup | null = null;
+    const showPopup = (coords: LngLat, content: HTMLElement) => {
+      popup?.remove();
+      popup = new Popup({ offset: 12 }).setLngLat(coords).setDOMContent(content).addTo(map);
+    };
+
+    const showWaypointInfo = (f: MapGeoJSONFeature) => {
+      const { name, desc } = f.properties as WaypointProps;
+      const el = document.createElement('div');
+      const title = document.createElement('strong');
+      title.textContent = name || 'Point de passage';
+      el.append(title);
+      if (desc) {
+        const p = document.createElement('div');
+        p.textContent = desc;
+        el.append(p);
+      }
+      showPopup((f.geometry as Point).coordinates as LngLat, el);
+    };
+
+    const showWaypointEditor = (f: MapGeoJSONFeature) => {
+      const { index, name } = f.properties as WaypointProps;
+      const el = document.createElement('div');
+      el.className = 'wpt-editor';
+      const input = document.createElement('input');
+      input.value = name;
+      input.placeholder = 'Nom du point';
+      // Empêche MapLibre (zoom clavier) et les raccourcis de l'appli de capter la saisie.
+      input.addEventListener('keydown', (ev) => {
+        ev.stopPropagation();
+        if (ev.key === 'Enter' || ev.key === 'Escape') {
+          if (ev.key === 'Escape') input.value = name;
+          popup?.remove();
+        }
+      });
+      let deleted = false;
+      const del = document.createElement('button');
+      del.textContent = 'Supprimer';
+      del.className = 'danger';
+      del.addEventListener('click', () => {
+        deleted = true;
+        popup?.remove();
+        latest.current.onEdit({ type: 'delete-waypoint', index });
+      });
+      el.append(input, del);
+      showPopup((f.geometry as Point).coordinates as LngLat, el);
+      // Le nom est enregistré à la fermeture de la bulle (Entrée, clic ailleurs, croix).
+      popup!.on('close', () => {
+        if (!deleted && input.value !== name) {
+          latest.current.onEdit({ type: 'rename-waypoint', index, name: input.value });
+        }
+      });
+      input.focus();
+      input.select();
+    };
+
+    // ----- Clic -----
+
+    map.on('click', (e) => {
+      const { tool, onEdit, onSelect } = latest.current;
+      const lngLat: LngLat = [e.lngLat.lng, e.lngLat.lat];
+      const f = hit(e.point);
+      const layer = f?.layer.id;
+      const vertex = f && layer === ID.vert ? (f.properties as { key: string; index: number }) : null;
+
+      switch (tool) {
+        case 'draw':
+          onEdit({ type: 'append', lngLat });
+          return;
+        case 'waypoint':
+          onEdit({ type: 'add-waypoint', lngLat });
+          return;
+        case 'cut':
+          if (vertex) {
+            onEdit({ type: 'split', key: vertex.key, index: vertex.index });
+            return;
+          }
+          break;
+        case 'edit':
+          if (vertex) {
+            onEdit({ type: 'select-point', key: vertex.key, index: vertex.index });
+            return;
+          }
+          if (f && isOwnWaypoint(f)) {
+            showWaypointEditor(f);
+            return;
+          }
+          break;
+      }
+
+      if (f && layer === ID.wpt) showWaypointInfo(f);
+      else if (f && layer === ID.lines) onSelect(f.properties.docId as string);
+      else if (tool === 'edit') onEdit({ type: 'clear-selection' });
+    });
+
+    // Clic droit sur un sommet : suppression.
+    map.on('contextmenu', (e) => {
+      if (latest.current.tool !== 'edit') return;
+      const f = hit(e.point);
+      if (f?.layer.id !== ID.vert) return;
+      e.preventDefault();
+      const { key, index } = f.properties as { key: string; index: number };
+      latest.current.onEdit({ type: 'delete', key, index });
+    });
+
+    // ----- Glisser (sommets, poignées d'insertion, points de passage) -----
+
+    let drag: DragState | null = null;
+
+    const previewDrag = (d: DragState) => {
+      const ll = d.lngLat!;
+      if (d.kind === 'wpt') {
+        const { selectedId } = latest.current;
+        setData(map, ID.wpt, {
+          ...rendered.current.wpt,
+          features: rendered.current.wpt.features.map((f) =>
+            f.properties.docId === selectedId && f.properties.index === d.index
+              ? { ...f, geometry: { type: 'Point', coordinates: ll } }
+              : f,
+          ),
+        });
+        return;
+      }
+      setData(map, ID.lines, {
+        ...rendered.current.lines,
+        features: rendered.current.lines.features.map((f) => {
+          if (f.properties.key !== d.key) return f;
+          const coords = f.geometry.coordinates.slice();
+          if (d.kind === 'vertex') coords[d.index] = ll;
+          else coords.splice(d.index, 0, ll);
+          return { ...f, geometry: { type: 'LineString', coordinates: coords } };
+        }),
+      });
+      setData(map, ID.selVert, pointFeature(ll));
+    };
+
+    // Le glisser est suivi par des événements pointer sur le document : MapLibre 6 étant
+    // basé sur les pointer events, bloquer le pointerdown (pour figer la carte) supprime
+    // aussi les événements souris de compatibilité (mousemove/mouseup) qui suivraient.
+    const onDragMove = (ev: PointerEvent) => {
+      const d = drag;
+      if (!d) return;
+      const r = canvas.getBoundingClientRect();
+      const x = ev.clientX - r.left;
+      const y = ev.clientY - r.top;
+      if (!d.moved && Math.hypot(x - d.startX, y - d.startY) < 3) return;
+      d.moved = true;
+      const ll = map.unproject([x, y]);
+      d.lngLat = [ll.lng, ll.lat];
+      previewDrag(d);
+    };
+
+    const endDrag = () => {
+      const d = drag;
+      drag = null;
+      document.removeEventListener('pointermove', onDragMove);
+      canvas.style.cursor = '';
+      if (!d?.moved || !d.lngLat) return;
+      const { onEdit } = latest.current;
+      if (d.kind === 'vertex') onEdit({ type: 'move', key: d.key, index: d.index, lngLat: d.lngLat });
+      else if (d.kind === 'mid') onEdit({ type: 'insert', key: d.key, index: d.index, lngLat: d.lngLat });
+      else onEdit({ type: 'move-waypoint', index: d.index, lngLat: d.lngLat });
+    };
+
+    map.on('mousedown', (e) => {
+      if (e.originalEvent.button !== 0 || latest.current.tool !== 'edit') return;
+      const f = hit(e.point);
+      if (!f) return;
+      let kind: DragState['kind'];
+      if (f.layer.id === ID.vert) kind = 'vertex';
+      else if (f.layer.id === ID.mid) kind = 'mid';
+      else if (isOwnWaypoint(f)) kind = 'wpt';
+      else return;
+      e.preventDefault(); // empêche le déplacement de la carte pendant ce geste
+      const p = f.properties as { key?: string; index: number };
+      drag = { kind, key: p.key ?? '', index: p.index, startX: e.point.x, startY: e.point.y, moved: false, lngLat: null };
+      canvas.style.cursor = 'grabbing';
+      // Sur le document : le geste est suivi même hors de la carte.
+      document.addEventListener('pointermove', onDragMove);
+      document.addEventListener('pointerup', endDrag, { once: true });
+    });
+
+    // ----- Survol : ligne de guidage, curseur -----
+
+    map.on('mousemove', (e) => {
+      if (drag) return;
+
+      const { tool, drawAnchor } = latest.current;
+      setData(
+        map,
+        ID.rubber,
+        tool === 'draw' && drawAnchor
+          ? {
+              type: 'FeatureCollection',
+              features: [
+                {
+                  type: 'Feature',
+                  properties: {},
+                  geometry: { type: 'LineString', coordinates: [drawAnchor, [e.lngLat.lng, e.lngLat.lat]] },
+                },
+              ],
+            }
+          : EMPTY,
+      );
+
+      const f = hit(e.point);
+      const layer = f?.layer.id;
+      let cursor = '';
+      if (tool === 'draw' || tool === 'waypoint') cursor = 'crosshair';
+      else if (tool === 'edit' && f && (layer === ID.vert || layer === ID.mid || isOwnWaypoint(f))) cursor = 'move';
+      else if (tool === 'cut' && layer === ID.vert) cursor = 'pointer';
+      else if (layer === ID.lines || layer === ID.wpt) cursor = 'pointer';
+      canvas.style.cursor = cursor;
+    });
+
+    map.on('mouseout', () => setData(map, ID.rubber, EMPTY));
+
+    return () => {
+      document.removeEventListener('pointermove', onDragMove);
+      document.removeEventListener('pointerup', endDrag);
+      map.remove();
+      mapRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Changement de fond de carte : diff:false force un rechargement complet,
+  // donc un 'style.load' qui ré-ajoute nos couches.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || basemapIdRef.current === basemap.id) return;
+    basemapIdRef.current = basemap.id;
+    map.setStyle(basemap.style, { diff: false });
+  }, [basemap]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (map?.getSource(ID.lines)) refreshData(map);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [docs, selectedId, tool, selectedPoint]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (map?.getSource(ID.hover)) refreshHover(map);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hover]);
+
+  // Hors du mode Tracer, ou si le point d'ancrage change, la ligne de guidage est effacée.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (map?.getSource(ID.rubber)) setData(map, ID.rubber, EMPTY);
+  }, [tool, drawAnchor]);
+
+  // Le double-clic ne doit pas zoomer pendant l'édition.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (tool === 'none') map.doubleClickZoom.enable();
+    else map.doubleClickZoom.disable();
+  }, [tool]);
+
+  useEffect(() => {
+    if (!fitRequest || !mapRef.current) return;
+    const [w, s, e, n] = fitRequest.bounds;
+    mapRef.current.fitBounds(
+      [
+        [w, s],
+        [e, n],
+      ],
+      { padding: 60, maxZoom: 15, duration: 800 },
+    );
+  }, [fitRequest]);
+
+  return <div ref={containerRef} className="map" />;
+}

@@ -1,0 +1,74 @@
+/**
+ * Accès aux fichiers, isolé ici pour pouvoir le remplacer par les API natives
+ * d'Electron ou de Tauri dans la future version desktop, sans toucher au reste.
+ *
+ * Dans le navigateur : File System Access API (Chrome/Edge) si disponible,
+ * sinon repli sur <input type="file"> et téléchargement.
+ */
+
+export interface LoadedFile {
+  name: string;
+  text: string;
+}
+
+const GPX_TYPES: FilePickerAcceptType[] = [
+  { description: 'Fichiers GPX', accept: { 'application/gpx+xml': ['.gpx'] } },
+];
+
+const isAbort = (e: unknown): boolean => e instanceof DOMException && e.name === 'AbortError';
+
+async function readFile(file: File): Promise<LoadedFile> {
+  return { name: file.name, text: await file.text() };
+}
+
+export async function pickGpxFiles(): Promise<LoadedFile[]> {
+  if (window.showOpenFilePicker) {
+    try {
+      const handles = await window.showOpenFilePicker({ multiple: true, types: GPX_TYPES });
+      return Promise.all(handles.map(async (h) => readFile(await h.getFile())));
+    } catch (e) {
+      if (isAbort(e)) return [];
+      throw e;
+    }
+  }
+
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.gpx,application/gpx+xml';
+    input.multiple = true;
+    input.onchange = () => resolve(readFileList(input.files));
+    input.oncancel = () => resolve([]);
+    input.click();
+  });
+}
+
+export async function readFileList(files: FileList | null): Promise<LoadedFile[]> {
+  if (!files) return [];
+  const gpx = Array.from(files).filter((f) => f.name.toLowerCase().endsWith('.gpx'));
+  return Promise.all(gpx.map(readFile));
+}
+
+/** Enregistre un fichier GPX. Renvoie false si l'utilisateur a annulé. */
+export async function saveGpxFile(suggestedName: string, content: string): Promise<boolean> {
+  if (window.showSaveFilePicker) {
+    try {
+      const handle = await window.showSaveFilePicker({ suggestedName, types: GPX_TYPES });
+      const writable = await handle.createWritable();
+      await writable.write(content);
+      await writable.close();
+      return true;
+    } catch (e) {
+      if (isAbort(e)) return false;
+      throw e;
+    }
+  }
+
+  const url = URL.createObjectURL(new Blob([content], { type: 'application/gpx+xml' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = suggestedName;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return true;
+}
