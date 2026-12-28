@@ -1,4 +1,5 @@
 import type { GpxDocument, GpxMetadata, GpxPoint, GpxRoute, GpxTrack, GpxWaypoint } from './types';
+import { MYGPX_NS } from './namespace';
 
 export class GpxParseError extends Error {}
 
@@ -35,6 +36,11 @@ function parsePoint(el: Element): GpxPoint | null {
   if (ele !== undefined) p.ele = ele;
   const time = text(el, 'time');
   if (time) p.time = time;
+  // Point de contrôle d'un tracé assisté (extension MyGpx)
+  const ext = child(el, 'extensions');
+  const ctrl = ext && Array.from(ext.children).find((c) => c.localName === 'ctrl' && c.namespaceURI === MYGPX_NS);
+  const ctrlValue = ctrl?.textContent?.trim();
+  if (ctrlValue) p.ctrl = ctrlValue;
   return p;
 }
 

@@ -10,7 +10,8 @@ export interface GpxPoint {
   /**
    * Point de contrôle (point cliqué lors d'un tracé) : vaut l'identifiant du profil
    * de l'étape qui y arrive ('straight' pour une ligne droite). Les points calculés
-   * entre deux points de contrôle n'ont pas cette propriété. Interne, non exporté.
+   * entre deux points de contrôle n'ont pas cette propriété. Exporté dans une
+   * extension GPX propre à MyGpx (voir namespace.ts), ignorée par les autres logiciels.
    */
   ctrl?: string;
 }

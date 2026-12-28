@@ -1,4 +1,5 @@
 import type { GpxDocument, GpxPoint, GpxWaypoint } from './types';
+import { MYGPX_NS, MYGPX_PREFIX } from './namespace';
 
 const esc = (s: string): string =>
   s
@@ -27,6 +28,10 @@ function point(name: string, p: GpxPoint | GpxWaypoint, indent: string): string 
     body += tag('desc', w.desc, inner);
     body += tag('sym', w.sym, inner);
   }
+  // <extensions> doit être le dernier enfant du point (schéma GPX 1.1).
+  if (p.ctrl !== undefined) {
+    body += `${inner}<extensions><${MYGPX_PREFIX}:ctrl>${esc(p.ctrl)}</${MYGPX_PREFIX}:ctrl></extensions>\n`;
+  }
   const open = `${indent}<${name} lat="${coord(p.lat)}" lon="${coord(p.lon)}"`;
   return body ? `${open}>\n${body}${indent}</${name}>\n` : `${open}/>\n`;
 }
@@ -35,8 +40,12 @@ function point(name: string, p: GpxPoint | GpxWaypoint, indent: string): string 
 export function serializeGpx(doc: GpxDocument): string {
   const m = doc.metadata;
   let out = '<?xml version="1.0" encoding="UTF-8"?>\n';
+  const hasCtrl = [...doc.tracks.flatMap((t) => t.segments.flat()), ...doc.routes.flatMap((r) => r.points)].some(
+    (p) => p.ctrl !== undefined,
+  );
   out +=
     '<gpx version="1.1" creator="MyGpx" xmlns="http://www.topografix.com/GPX/1/1" ' +
+    (hasCtrl ? `xmlns:${MYGPX_PREFIX}="${MYGPX_NS}" ` : '') +
     'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" ' +
     'xsi:schemaLocation="http://www.topografix.com/GPX/1/1 http://www.topografix.com/GPX/1/1/gpx.xsd">\n';
 

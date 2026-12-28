@@ -81,3 +81,43 @@ describe('stats', () => {
     for (let i = 1; i < profile.length; i++) expect(profile[i].d).toBeGreaterThanOrEqual(profile[i - 1].d);
   });
 });
+
+describe('points de contrôle (extension MyGpx)', () => {
+  const routed = () => {
+    const doc = parseGpx(SAMPLE, 'test.gpx');
+    doc.tracks[0].segments[0][0].ctrl = 'running';
+    doc.tracks[0].segments[0][2].ctrl = 'straight';
+    doc.routes[0].points[1].ctrl = 'hiking';
+    return doc;
+  };
+
+  it("sont conservés lors d'un aller-retour export / import", () => {
+    const doc = routed();
+    const again = parseGpx(serializeGpx(doc), 'test.gpx');
+    expect(again.tracks[0].segments).toEqual(doc.tracks[0].segments);
+    expect(again.routes[0].points).toEqual(doc.routes[0].points);
+    expect(again.tracks[0].segments[0][1].ctrl).toBeUndefined();
+  });
+
+  it('produisent un GPX valide : espace de noms déclaré, extension en dernier', () => {
+    const xml = serializeGpx(routed());
+    expect(xml).toContain('xmlns:mygpx="https://github.com/Bothan-tarot/MyGPX/xmlns/1"');
+    expect(xml).toMatch(/<time>2026-01-01T10:00:00Z<\/time>\s*<extensions><mygpx:ctrl>running<\/mygpx:ctrl><\/extensions>\s*<\/trkpt>/);
+    expect(new DOMParser().parseFromString(xml, 'application/xml').getElementsByTagName('parsererror')).toHaveLength(0);
+  });
+
+  it("n'ajoutent rien à un fichier sans points de contrôle", () => {
+    const xml = serializeGpx(parseGpx(SAMPLE, 'test.gpx'));
+    expect(xml).not.toContain('mygpx');
+    expect(xml).not.toContain('<extensions>');
+  });
+
+  it("ignorent une extension « ctrl » d'un autre logiciel", () => {
+    const doc = parseGpx(
+      '<gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1" xmlns:x="urn:autre"><trk><trkseg>' +
+        '<trkpt lat="1" lon="2"><extensions><x:ctrl>oui</x:ctrl></extensions></trkpt></trkseg></trk></gpx>',
+      'autre.gpx',
+    );
+    expect(doc.tracks[0].segments[0][0]).toEqual({ lat: 1, lon: 2 });
+  });
+});

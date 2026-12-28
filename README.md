@@ -69,9 +69,13 @@ src/
 
 ## Notes techniques
 
-- Points de contrôle : un point cliqué en mode Tracer porte la propriété interne `ctrl`
-  (profil de l'étape qui y arrive). Elle n'est pas exportée : une fois le GPX réimporté,
-  la trace redevient une trace ordinaire (tous ses points sont éditables).
+- Points de contrôle : un point cliqué en mode Tracer porte la propriété `ctrl` (profil de
+  l'étape qui y arrive). À l'export, elle est écrite dans une extension GPX propre à MyGpx
+  (`<extensions><mygpx:ctrl>running</mygpx:ctrl></extensions>`, espace de noms
+  `https://github.com/Bothan-tarot/MyGPX/xmlns/1`) : le fichier reste conforme au schéma
+  GPX 1.1, les autres logiciels l'ignorent, et MyGpx retrouve une trace éditable avec
+  recalcul au réimport. Si un autre logiciel réenregistre le fichier sans ses extensions,
+  la trace redevient une trace ordinaire.
 - Le profil « Course à pied » n'existe pas sur le serveur BRouter public : c'est le profil
   `hiking-mountain` avec des réglages passés dans l'URL (sentiers limités au niveau T2,
   sans préférence pour les itinéraires de randonnée).
@@ -107,8 +111,6 @@ jamais d'appels en masse. Pour un usage intensif, BRouter peut être auto-héber
 
 ## Pistes pour la suite
 
-- Conserver les points de contrôle à l'export (extension GPX), pour pouvoir rééditer une
-  trace assistée après réimport
 - Sélection d'une portion de trace (suppression, export partiel)
 - Édition tactile (tablette)
 - Ajout d'altitude depuis un modèle numérique de terrain
