@@ -7,7 +7,10 @@ import {
   setWorkerUrl,
   type GeoJSONSource,
   type MapGeoJSONFeature,
+  type MapMouseEvent,
+  type MapTouchEvent,
   type PointLike,
+  type StyleSpecification,
 } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
@@ -16,6 +19,7 @@ import type { GpxDocument } from '../lib/gpx/types';
 import type { Bounds, ProfilePoint } from '../lib/gpx/stats';
 import type { Basemap } from '../lib/basemaps';
 import { loadView, saveView } from '../lib/mapView';
+import { matches, TOUCH_PRIMARY } from '../lib/useMedia';
 import { getPoint, type LngLat, type PointRef } from '../lib/gpx/edit';
 import {
   docsToLines,
@@ -25,6 +29,7 @@ import {
   docsToKilometers,
   pointFeature,
   type LineProps,
+  type VertexProps,
   type WaypointProps,
 } from '../lib/gpx/geojson';
 
@@ -68,6 +73,8 @@ interface Props {
   onSelect: (docId: string) => void;
   onEdit: (edit: MapEdit) => void;
   onZoom: (zoom: number) => void;
+  /** Le fond de carte n'a pas pu être chargé (hors ligne…) : les traces sont affichées sans lui */
+  onBasemapMissing: (missing: boolean) => void;
   /** Afficher les bornes kilométriques des traces visibles */
   showKm: boolean;
   /** À incrémenter pour forcer le rafraîchissement des données (ex. après un échec) */
@@ -78,6 +85,7 @@ interface Props {
 export const VERTEX_MIN_ZOOM = 11;
 const MIDPOINT_MIN_ZOOM = 13;
 const HIT_RADIUS = 6; // px
+const TOUCH_HIT_RADIUS = 20; // px, un doigt est bien moins précis qu'une souris
 
 const ID = {
   lines: 'mygpx-lines',
@@ -90,6 +98,13 @@ const ID = {
   km: 'mygpx-km',
   hover: 'mygpx-hover',
 } as const;
+
+/** Remplace un fond de carte impossible à charger, pour que les traces restent visibles. */
+const BLANK_STYLE: StyleSpecification = {
+  version: 8,
+  sources: {},
+  layers: [{ id: 'background', type: 'background', paint: { 'background-color': '#eceff1' } }],
+};
 
 const EMPTY: FeatureCollection = { type: 'FeatureCollection', features: [] };
 
@@ -226,6 +241,10 @@ function drawKmBadge(text: string): ImageData {
   return ctx.getImageData(0, 0, w, h);
 }
 
+/** La poignée d'insertion touche-t-elle ce point ? */
+const touchesPoint = (mid: VertexProps, point: PointRef | null) =>
+  !!point && mid.key === point.key && (mid.from === point.index || mid.to === point.index);
+
 interface DragState {
   kind: 'vertex' | 'mid' | 'wpt';
   key: string;
@@ -235,6 +254,10 @@ interface DragState {
   to: number;
   startX: number;
   startY: number;
+  /** Écart entre le point saisi et le curseur, conservé pendant le geste */
+  offsetX: number;
+  offsetY: number;
+  pointerId: number;
   moved: boolean;
   lngLat: LngLat | null;
 }
@@ -244,6 +267,8 @@ export function MapView(props: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MlMap | null>(null);
   const basemapIdRef = useRef<string | null>(null);
+  /** Vrai quand BLANK_STYLE remplace le fond de carte choisi */
+  const blankRef = useRef(false);
 
   // Dernières props, lues par les gestionnaires MapLibre (évite les closures périmées).
   const latest = useRef(props);
@@ -266,7 +291,12 @@ export function MapView(props: Props) {
     setData(map, ID.lines, rendered.current.lines);
     setData(map, ID.wpt, rendered.current.wpt);
     setData(map, ID.vert, editing ? docToVertices(editing) : EMPTY);
-    setData(map, ID.mid, editing && tool === 'edit' ? docToMidpoints(editing) : EMPTY);
+    const mid = editing && tool === 'edit' ? docToMidpoints(editing) : EMPTY;
+    // Au doigt, seules les poignées du point sélectionné se glissent : on ne montre qu'elles.
+    const usable = matches(TOUCH_PRIMARY)
+      ? mid.features.filter((f) => touchesPoint(f.properties as VertexProps, selectedPoint))
+      : mid.features;
+    setData(map, ID.mid, { ...mid, features: usable });
     setData(map, ID.km, showKm ? docsToKilometers(docs, selectedId) : EMPTY);
     const sp = editing && selectedPoint ? getPoint(editing, selectedPoint) : undefined;
     setData(map, ID.selVert, sp ? pointFeature([sp.lon, sp.lat]) : EMPTY);
@@ -284,6 +314,8 @@ export function MapView(props: Props) {
       style: basemap.style,
       ...loadView(),
       attributionControl: { compact: true },
+      // Un doigt bouge toujours un peu pendant un appui.
+      clickTolerance: matches(TOUCH_PRIMARY) ? 8 : 3,
     });
     basemapIdRef.current = basemap.id;
     mapRef.current = map;
@@ -298,7 +330,36 @@ export function MapView(props: Props) {
       addOverlay(map);
       refreshData(map);
       refreshHover(map);
+      latest.current.onBasemapMissing(blankRef.current);
     });
+    // Style du fond inaccessible (hors ligne) : sans style, MapLibre n'afficherait rien,
+    // pas même les traces. On passe à un fond uni, et on réessaie au retour du réseau.
+    map.on('error', (e) => {
+      const { style } = latest.current.basemap;
+      const url = (e.error as Error & { url?: string }).url;
+      if (typeof style === 'string' && url === style && !blankRef.current && !map.getSource(ID.lines)) {
+        blankRef.current = true;
+        map.setStyle(BLANK_STYLE, { diff: false });
+      } else console.error(e.error);
+    });
+    const onOnline = () => {
+      if (!blankRef.current) return;
+      blankRef.current = false;
+      map.setStyle(latest.current.basemap.style, { diff: false });
+    };
+    window.addEventListener('online', onOnline);
+
+    // Dernier moyen de pointage utilisé. Après un appui, le navigateur émet aussi des
+    // événements souris de compatibilité, qu'il faut distinguer d'une vraie souris.
+    let touching = false;
+    let pointerId = 0;
+    const onPointer = (ev: PointerEvent) => {
+      touching = ev.pointerType === 'touch';
+      if (ev.type === 'pointerdown') pointerId = ev.pointerId;
+    };
+    const container = containerRef.current!;
+    container.addEventListener('pointerdown', onPointer, { capture: true });
+    container.addEventListener('pointermove', onPointer, { capture: true });
     map.on('zoomend', () => latest.current.onZoom(map.getZoom()));
     map.on('moveend', () => {
       const c = map.getCenter();
@@ -308,29 +369,35 @@ export function MapView(props: Props) {
     const resizeObserver = new ResizeObserver(() => map.resize());
     resizeObserver.observe(containerRef.current!);
     // Icônes des bornes km, créées quand une couche en réclame une (aussi après un changement de fond).
-    map.on('styleimagemissing', (e) => {
-      const m = /^mygpx-km-([\d.]+)$/.exec(e.id);
-      if (m && !map.hasImage(e.id)) map.addImage(e.id, drawKmBadge(m[1]), { pixelRatio: 2 });
+    // MapLibre attend cette fonction avant d'afficher, contrairement à l'événement styleimagemissing.
+    map.setMissingStyleImageResolver((id) => {
+      const m = /^mygpx-km-([\d.]+)$/.exec(id);
+      if (m && !map.hasImage(id)) map.addImage(id, drawKmBadge(m[1]), { pixelRatio: 2 });
     });
 
     /**
      * Élément sous le curseur (avec une petite tolérance). Parmi les points (sommets,
      * poignées, points de passage), le plus proche l'emporte : quand les sommets sont
      * serrés, une poignée d'insertion reste ainsi attrapable. Sinon, une ligne.
+     * `accept` limite la recherche à certains points.
      */
-    const hit = (p: { x: number; y: number }): MapGeoJSONFeature | undefined => {
+    const hit = (
+      p: { x: number; y: number },
+      accept: (f: MapGeoJSONFeature) => boolean = () => true,
+    ): MapGeoJSONFeature | undefined => {
+      const radius = touching ? TOUCH_HIT_RADIUS : HIT_RADIUS;
       const pointLayers: string[] = [ID.wpt, ID.vert, ID.mid];
       const layers = [...pointLayers, ID.lines].filter((id) => map.getLayer(id));
       if (!layers.length) return undefined;
       const box: [PointLike, PointLike] = [
-        [p.x - HIT_RADIUS, p.y - HIT_RADIUS],
-        [p.x + HIT_RADIUS, p.y + HIT_RADIUS],
+        [p.x - radius, p.y - radius],
+        [p.x + radius, p.y + radius],
       ];
       const features = map.queryRenderedFeatures(box, { layers });
       let best: MapGeoJSONFeature | undefined;
       let bestDist = Infinity;
       for (const f of features) {
-        if (!pointLayers.includes(f.layer.id) || f.geometry.type !== 'Point') continue;
+        if (!pointLayers.includes(f.layer.id) || f.geometry.type !== 'Point' || !accept(f)) continue;
         const q = map.project(f.geometry.coordinates as LngLat);
         // Léger avantage aux points de passage, dessinés au-dessus et plus gros.
         const dist = Math.hypot(q.x - p.x, q.y - p.y) - (f.layer.id === ID.wpt ? 3 : 0);
@@ -408,7 +475,8 @@ export function MapView(props: Props) {
     map.on('click', (e) => {
       const { tool, onEdit, onSelect } = latest.current;
       const lngLat: LngLat = [e.lngLat.lng, e.lngLat.lat];
-      const f = hit(e.point);
+      // Au doigt, une poignée voisine ne doit pas empêcher d'atteindre un point.
+      const f = hit(e.point, (f) => !touching || f.layer.id !== ID.mid);
       const layer = f?.layer.id;
       const vertex = f && layer === ID.vert ? (f.properties as { key: string; index: number }) : null;
 
@@ -442,9 +510,11 @@ export function MapView(props: Props) {
       else if (tool === 'edit') onEdit({ type: 'clear-selection' });
     });
 
-    // Clic droit sur un sommet : suppression.
     // Clic droit : termine le tracé (outil Tracer) ou supprime un sommet (outil Modifier).
+    // Un appui long produit le même événement : ignoré, trop facile à déclencher sans le
+    // vouloir (au doigt, ces actions ont leurs boutons).
     map.on('contextmenu', (e) => {
+      if (touching) return;
       if (latest.current.tool === 'draw') {
         e.preventDefault();
         latest.current.onEdit({ type: 'finish-draw' });
@@ -457,6 +527,13 @@ export function MapView(props: Props) {
       const { key, index } = f.properties as { key: string; index: number };
       latest.current.onEdit({ type: 'delete', key, index });
     });
+
+    /** Le point sélectionné lui-même, ou une poignée qui le touche. */
+    const nearSelection = (f: MapGeoJSONFeature) => {
+      const sel = latest.current.selectedPoint;
+      const p = f.properties as VertexProps;
+      return f.layer.id === ID.vert ? p.key === sel?.key && p.index === sel.index : touchesPoint(p, sel);
+    };
 
     // ----- Glisser (sommets, poignées d'insertion, points de passage) -----
 
@@ -496,22 +573,36 @@ export function MapView(props: Props) {
     // aussi les événements souris de compatibilité (mousemove/mouseup) qui suivraient.
     const onDragMove = (ev: PointerEvent) => {
       const d = drag;
-      if (!d) return;
+      if (!d || ev.pointerId !== d.pointerId) return;
       const r = canvas.getBoundingClientRect();
       const x = ev.clientX - r.left;
       const y = ev.clientY - r.top;
-      if (!d.moved && Math.hypot(x - d.startX, y - d.startY) < 3) return;
+      if (!d.moved && Math.hypot(x - d.startX, y - d.startY) < (touching ? 8 : 3)) return;
       d.moved = true;
-      const ll = map.unproject([x, y]);
+      const ll = map.unproject([x + d.offsetX, y + d.offsetY]);
       d.lngLat = [ll.lng, ll.lat];
       previewDrag(d);
     };
 
-    const endDrag = () => {
-      const d = drag;
+    const stopDrag = () => {
       drag = null;
       document.removeEventListener('pointermove', onDragMove);
+      document.removeEventListener('pointerup', endDrag);
+      document.removeEventListener('pointercancel', cancelDrag);
       canvas.style.cursor = '';
+    };
+
+    /** Geste interrompu (second doigt, geste du système) : rien n'est modifié. */
+    const cancelDrag = () => {
+      if (!drag) return;
+      stopDrag();
+      refreshData(map);
+    };
+
+    const endDrag = (ev: PointerEvent) => {
+      const d = drag;
+      if (d && ev.pointerId !== d.pointerId) return;
+      stopDrag();
       if (!d?.moved || !d.lngLat) return;
       const { onEdit } = latest.current;
       if (d.kind === 'vertex') onEdit({ type: 'move', key: d.key, index: d.index, lngLat: d.lngLat });
@@ -519,9 +610,9 @@ export function MapView(props: Props) {
       else onEdit({ type: 'move-waypoint', index: d.index, lngLat: d.lngLat });
     };
 
-    map.on('mousedown', (e) => {
-      if (e.originalEvent.button !== 0 || latest.current.tool !== 'edit') return;
-      const f = hit(e.point);
+    /** Commence à glisser l'élément sous le curseur, s'il y en a un. */
+    const startDrag = (e: MapMouseEvent | MapTouchEvent, accept?: (f: MapGeoJSONFeature) => boolean) => {
+      const f = hit(e.point, accept);
       if (!f) return;
       let kind: DragState['kind'];
       if (f.layer.id === ID.vert) kind = 'vertex';
@@ -530,6 +621,7 @@ export function MapView(props: Props) {
       else return;
       e.preventDefault(); // empêche le déplacement de la carte pendant ce geste
       const p = f.properties as { key?: string; index: number; from?: number; to?: number };
+      const at = map.project((f.geometry as Point).coordinates as LngLat);
       drag = {
         kind,
         key: p.key ?? '',
@@ -538,19 +630,39 @@ export function MapView(props: Props) {
         to: p.to ?? p.index,
         startX: e.point.x,
         startY: e.point.y,
+        offsetX: at.x - e.point.x,
+        offsetY: at.y - e.point.y,
+        pointerId,
         moved: false,
         lngLat: null,
       };
       canvas.style.cursor = 'grabbing';
       // Sur le document : le geste est suivi même hors de la carte.
       document.addEventListener('pointermove', onDragMove);
-      document.addEventListener('pointerup', endDrag, { once: true });
+      document.addEventListener('pointerup', endDrag);
+      document.addEventListener('pointercancel', cancelDrag);
+    };
+
+    map.on('mousedown', (e) => {
+      if (touching || e.originalEvent.button !== 0 || latest.current.tool !== 'edit') return;
+      startDrag(e);
+    });
+
+    // Au doigt, seuls le point sélectionné et ses deux poignées se glissent (ainsi que les
+    // points de passage). Sinon, vouloir déplacer la carte modifierait une trace dense.
+    map.on('touchstart', (e) => {
+      if (latest.current.tool !== 'edit') return;
+      if (e.points.length > 1) {
+        cancelDrag();
+        return;
+      }
+      startDrag(e, (f) => isOwnWaypoint(f) || (f.layer.id !== ID.wpt && nearSelection(f)));
     });
 
     // ----- Survol : ligne de guidage, curseur -----
 
     map.on('mousemove', (e) => {
-      if (drag) return;
+      if (drag || touching) return;
 
       const { tool, drawAnchor } = latest.current;
       setData(
@@ -583,8 +695,10 @@ export function MapView(props: Props) {
     map.on('mouseout', () => setData(map, ID.rubber, EMPTY));
 
     return () => {
-      document.removeEventListener('pointermove', onDragMove);
-      document.removeEventListener('pointerup', endDrag);
+      stopDrag();
+      window.removeEventListener('online', onOnline);
+      container.removeEventListener('pointerdown', onPointer, { capture: true });
+      container.removeEventListener('pointermove', onPointer, { capture: true });
       resizeObserver.disconnect();
       map.remove();
       mapRef.current = null;
@@ -598,6 +712,7 @@ export function MapView(props: Props) {
     const map = mapRef.current;
     if (!map || basemapIdRef.current === basemap.id) return;
     basemapIdRef.current = basemap.id;
+    blankRef.current = false;
     map.setStyle(basemap.style, { diff: false });
   }, [basemap]);
 

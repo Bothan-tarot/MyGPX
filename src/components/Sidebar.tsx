@@ -4,6 +4,8 @@ import type { DocStats } from '../lib/gpx/stats';
 import { formatDistance, formatDuration, formatElevation, formatInt } from '../lib/format';
 
 interface Props {
+  /** Volet ouvert (petit écran seulement ; ailleurs la barre est toujours visible) */
+  open: boolean;
   docs: GpxDocument[];
   selectedId: string | null;
   selectedStats: DocStats | null;
@@ -54,7 +56,7 @@ export function Sidebar(props: Props) {
   const visibleCount = docs.filter((d) => d.visible).length;
 
   return (
-    <aside className="sidebar">
+    <aside className={props.open ? 'sidebar open' : 'sidebar'}>
       <header className="sidebar-header">
         <h1>MyGpx</h1>
         <div className="actions">

@@ -5,6 +5,8 @@
  *   sinon repli sur <input type="file"> et téléchargement.
  */
 
+import { matches, TOUCH_PRIMARY } from './useMedia';
+
 export interface LoadedFile {
   name: string;
   text: string;
@@ -30,7 +32,11 @@ export function onExternalFiles(callback: (files: LoadedFile[]) => void): () => 
 export async function pickGpxFiles(): Promise<LoadedFile[]> {
   if (window.mygpxDesktop) return window.mygpxDesktop.openGpxFiles();
 
-  if (window.showOpenFilePicker) {
+  // Android et iOS ne connaissent pas le type GPX : un filtre y rendrait les fichiers .gpx
+  // impossibles à choisir. On accepte tout ; un fichier invalide est signalé à la lecture.
+  const mobile = matches(TOUCH_PRIMARY);
+
+  if (window.showOpenFilePicker && !mobile) {
     try {
       const handles = await window.showOpenFilePicker({ multiple: true, types: GPX_TYPES });
       return Promise.all(handles.map(async (h) => readFile(await h.getFile())));
@@ -43,10 +49,17 @@ export async function pickGpxFiles(): Promise<LoadedFile[]> {
   return new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.gpx,application/gpx+xml';
+    if (!mobile) input.accept = '.gpx,application/gpx+xml';
     input.multiple = true;
-    input.onchange = () => resolve(readFileList(input.files));
-    input.oncancel = () => resolve([]);
+    const finish = (files: File[]) => {
+      input.remove();
+      resolve(Promise.all(files.map(readFile)));
+    };
+    input.onchange = () => finish(Array.from(input.files ?? []));
+    input.oncancel = () => finish([]);
+    // Rattaché à la page : isolé, il pourrait être libéré par le navigateur avant la réponse.
+    input.hidden = true;
+    document.body.append(input);
     input.click();
   });
 }

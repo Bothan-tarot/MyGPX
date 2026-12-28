@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { Tool } from './MapView';
 
 interface Props {
@@ -51,6 +51,7 @@ const ICONS = {
   simplify: icon(<path d="M3 17c3-6 5-6 7-3s4 3 6-3 3-5 5-5" />),
   merge: icon(<path d="M6 3v6a6 6 0 0 0 6 6h0a6 6 0 0 1 6 6M18 3v6a6 6 0 0 1-6 6" />),
   undo: icon(<path d="M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />),
+  more: icon(<path d="M5 12h.01M12 12h.01M19 12h.01" strokeWidth="3.5" />),
   redo: icon(<path d="m15 14 5-5-5-5M20 9H9.5a5.5 5.5 0 0 0 0 11H13" />),
 };
 
@@ -63,6 +64,8 @@ const TOOLS: { id: Tool; label: string; shortcut: string; help: string }[] = [
 ];
 
 export function EditToolbar(p: Props) {
+  // Petit écran : les opérations sur toute la trace sont repliées derrière « Plus ».
+  const [more, setMore] = useState(false);
   return (
     <div className="edit-toolbar" role="toolbar" aria-label="Outils d'édition">
       <div className="tool-group">
@@ -79,7 +82,7 @@ export function EditToolbar(p: Props) {
           </button>
         ))}
       </div>
-      <div className="tool-group">
+      <div className={more ? 'tool-group operations open' : 'tool-group operations'}>
         <button className="tool" title="Inverser le sens de parcours" onClick={p.onReverse}>
           {ICONS.reverse}
           <span>Inverser</span>
@@ -99,6 +102,15 @@ export function EditToolbar(p: Props) {
         </button>
         <button className="tool icon-only" title="Rétablir (Ctrl+Y)" onClick={p.onRedo} disabled={!p.canRedo}>
           {ICONS.redo}
+        </button>
+        <button
+          className={more ? 'tool icon-only more active' : 'tool icon-only more'}
+          title="Inverser, simplifier, fusionner"
+          aria-label="Autres opérations"
+          aria-expanded={more}
+          onClick={() => setMore((m) => !m)}
+        >
+          {ICONS.more}
         </button>
       </div>
     </div>

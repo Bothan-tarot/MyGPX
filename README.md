@@ -30,6 +30,10 @@ Un fichier de test est fourni : `samples/exemple-boucle.gpx`.
 - Création d'une trace : fenêtre de choix du nom et de la couleur, puis tracé
 - 8 fonds de carte : Liberty, Bright, Positron (OpenFreeMap), OpenStreetMap, IGN Plan,
   OpenTopoMap, Satellite Esri, IGN Photos aériennes
+- Tactile (téléphone, tablette) : toucher un point pour le sélectionner, puis le glisser, ou glisser
+  une poignée voisine pour insérer un point ; boutons « Supprimer le point » et « Terminer le tracé ».
+  Sur petit écran, la liste des traces s'ouvre avec le bouton « Traces »
+- Version web installable et utilisable hors ligne (voir « Hors ligne »)
 - Statistiques : distance, durée, D+ / D−, altitudes min / max
 - Profil altimétrique interactif, synchronisé avec la carte, repliable (flèche du volet)
 - Session conservée : les traces ouvertes, la sélection et la position de la carte sont
@@ -67,6 +71,8 @@ src/
   lib/basemaps.ts   définition des fonds de carte
   lib/fileio.ts     ouverture / enregistrement (navigateur ou dialogues natifs desktop)
   lib/useHistory.ts historique annuler / rétablir
+  lib/useMedia.ts   détection petit écran / tactile
+  lib/pwa.ts        activation du mode hors ligne
   lib/session.ts    sauvegarde de la session (IndexedDB)
   lib/mapView.ts    dernière vue de la carte
   lib/routing.ts    calcul d'itinéraire (BRouter)
@@ -77,6 +83,8 @@ electron/
   preload.cjs       pont vers la page (window.mygpxDesktop)
 scripts/desktop-dev.mjs  lancement Vite + Electron en développement
 public/_headers     en-têtes HTTP servis par Cloudflare
+public/manifest.webmanifest  installation de la version web (nom, icônes)
+pwa/sw.js           service worker (complété au build par vite.config.ts)
 wrangler.jsonc      configuration Cloudflare
 build/              icônes de l'application desktop (icon.ico, icon.png)
 electron-builder.yml  empaquetage desktop
@@ -122,6 +130,18 @@ Le site est un ensemble de fichiers statiques (`dist/`) servi par Cloudflare Wor
 Le site est servi sur `https://mygpx.<compte>.workers.dev` ; un domaine personnalisé
 s'ajoute dans *Paramètres → Domaines et routes*.
 
+#### Hors ligne
+
+Après une première visite, l'application s'ouvre sans réseau, et peut être installée depuis le
+menu du navigateur (« Installer » ou « Ajouter à l'écran d'accueil »). Une nouvelle version est
+téléchargée en arrière-plan et s'affiche à l'ouverture suivante.
+
+- Disponibles hors ligne : ouverture, affichage, édition et export des traces.
+- Non disponibles : le calcul d'itinéraire (rester en « Ligne droite ») et les fonds de carte, dont
+  les conditions d'usage limitent le téléchargement. Si le fond ne charge pas, les traces
+  s'affichent sur un fond uni, et la carte revient avec le réseau.
+- Le service worker n'est actif que sur le build de production (`npm run build && npm run preview`).
+
 ### Version desktop (Electron)
 
 - L'interface est servie par un protocole `app://mygpx/` plutôt que `file://` : origine
@@ -154,7 +174,6 @@ jamais d'appels en masse. Pour un usage intensif, BRouter peut être auto-héber
 ## Pistes pour la suite
 
 - Sélection d'une portion de trace (suppression, export partiel)
-- Édition tactile (tablette)
 - Ajout d'altitude depuis un modèle numérique de terrain
 - Relief 3D, export de plusieurs fichiers fusionnés
 - Conservation des extensions GPX (Garmin, Strava…) à l'export

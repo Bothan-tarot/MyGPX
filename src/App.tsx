@@ -54,6 +54,7 @@ import {
 } from './lib/gpx/edit';
 import type { GpxDocument, GpxPoint } from './lib/gpx/types';
 import { useHistory } from './lib/useHistory';
+import { matches, NARROW, TOUCH_AVAILABLE, TOUCH_PRIMARY, useMedia } from './lib/useMedia';
 
 const BASEMAP_KEY = 'mygpx.basemap';
 const ROUTING_KEY = 'mygpx.routing';
@@ -76,6 +77,13 @@ const HINTS: Record<Exclude<Tool, 'none'>, string> = {
   draw: 'Cliquez pour ajouter des points · clic droit ou Échap pour terminer',
   cut: 'Cliquez sur un point pour couper la trace en deux',
   waypoint: 'Cliquez pour placer un point de passage',
+};
+
+const TOUCH_HINTS: Record<Exclude<Tool, 'none'>, string> = {
+  edit: 'Touchez un point pour le sélectionner',
+  draw: 'Touchez la carte pour ajouter des points',
+  cut: 'Touchez un point pour couper la trace en deux',
+  waypoint: 'Touchez la carte pour placer un point de passage',
 };
 
 function safeFileName(name: string): string {
@@ -102,7 +110,15 @@ export default function App() {
   const [routingBusy, setRoutingBusy] = useState(false);
   const [renderVersion, setRenderVersion] = useState(0);
   const [creating, setCreating] = useState(false);
-  const [profileOpen, setProfileOpen] = useState(() => localStorage.getItem(PROFILE_KEY) !== '0');
+  const [profileOpen, setProfileOpen] = useState(() => {
+    const saved = localStorage.getItem(PROFILE_KEY);
+    return saved === null ? !matches(NARROW) : saved !== '0'; // replié d'office sur petit écran
+  });
+  /** Volet des traces, sur petit écran seulement (toujours visible sinon) */
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [basemapMissing, setBasemapMissing] = useState(false);
+  const touchPrimary = useMedia(TOUCH_PRIMARY);
+  const touchAvailable = useMedia(TOUCH_AVAILABLE);
   // La session n'est sauvegardée qu'une fois relue, pour ne pas écraser l'ancienne par une liste vide.
   const [sessionLoaded, setSessionLoaded] = useState(false);
   const [showKm, setShowKm] = useState(() => localStorage.getItem(KM_KEY) !== '0');
@@ -325,6 +341,11 @@ export default function App() {
     localStorage.setItem(KM_KEY, show ? '1' : '0');
   };
 
+  const handleSelect = (id: string) => {
+    setSelectedId(id);
+    setMenuOpen(false);
+  };
+
   const deleteSelectedPoint = () => {
     const ref = selectedPoint && keyToRef(selectedPoint.key);
     if (ref && selectedPoint && !routingBusy) removePoint(ref, selectedPoint.index);
@@ -382,6 +403,7 @@ export default function App() {
     });
     setErrors(errs);
     if (parsed.length === 0) return;
+    setMenuOpen(false);
     commit((prev) => [...prev, ...parsed]);
     setSelectedId(parsed[parsed.length - 1].id);
     fitTo(parsed);
@@ -409,6 +431,7 @@ export default function App() {
   const handleSolo = (id: string) => {
     replace((prev) => prev.map((d) => ({ ...d, visible: d.id === id })));
     setSelectedId(id);
+    setMenuOpen(false);
   };
 
   const handleOpen = async () => {
@@ -480,7 +503,8 @@ export default function App() {
         e.preventDefault();
         deleteSelectedPoint();
       } else if (e.key === 'Escape') {
-        if (tolerance !== null) setTolerance(null);
+        if (menuOpen) setMenuOpen(false);
+        else if (tolerance !== null) setTolerance(null);
         else if (tool === 'draw') setTool('edit');
         else if (selectedPoint) setSelectedPoint(null);
         else setTool('none');
@@ -504,7 +528,7 @@ export default function App() {
         replace((prev) => [...session.docs.filter((d) => !prev.some((p) => p.id === d.id)), ...prev]);
         setSelectedId((cur) => cur ?? session.selectedId);
         if (!hasSavedView()) fitTo(session.docs);
-      }
+      } else if (docsRef.current.length === 0) setMenuOpen(true); // rien à montrer : on propose d'ouvrir un fichier
       setSessionLoaded(true);
     });
     return () => {
@@ -557,12 +581,17 @@ export default function App() {
 
   // ---------- Rendu ----------
 
-  let hint: string | null = tool !== 'none' ? HINTS[tool] : null;
+  let hint: string | null = tool !== 'none' ? (touchPrimary ? TOUCH_HINTS : HINTS)[tool] : null;
+  if (touchPrimary && tool === 'edit' && selectedPoint) hint = 'Glissez le point jaune, ou une poignée voisine pour insérer un point';
   if (tool === 'draw' && getRoutingProfile(routingId).brouter && drawTarget.anchor) {
-    hint = 'Cliquez : le tracé suit les chemins · clic droit ou Échap pour terminer';
+    hint = touchPrimary
+      ? 'Touchez la carte : le tracé suit les chemins'
+      : 'Cliquez : le tracé suit les chemins · clic droit ou Échap pour terminer';
   }
   if (routingBusy) hint = "Calcul de l'itinéraire…";
   if ((tool === 'edit' || tool === 'cut') && zoom < VERTEX_MIN_ZOOM) hint = 'Zoomez pour afficher les points de la trace';
+
+  if (!hint && basemapMissing) hint = 'Fond de carte indisponible (hors ligne ?) : vos traces restent utilisables';
 
   return (
     <div
@@ -577,14 +606,21 @@ export default function App() {
       onDrop={handleDrop}
     >
       <Sidebar
+        open={menuOpen}
         docs={docs}
         selectedId={selectedId}
         selectedStats={stats}
-        onNew={() => setCreating(true)}
+        onNew={() => {
+          setMenuOpen(false);
+          setCreating(true);
+        }}
         onOpen={handleOpen}
         onExport={handleExport}
-        onSelect={setSelectedId}
-        onZoom={(id) => fitTo(docs.filter((d) => d.id === id))}
+        onSelect={handleSelect}
+        onZoom={(id) => {
+          setMenuOpen(false);
+          fitTo(docs.filter((d) => d.id === id));
+        }}
         onUpdate={handleUiUpdate}
         onRemove={handleRemove}
         onSetAllVisible={handleSetAllVisible}
@@ -592,8 +628,10 @@ export default function App() {
         onRename={handleRename}
       />
 
+      {menuOpen && <div className="sidebar-backdrop" onClick={() => setMenuOpen(false)} />}
+
       <main className="main">
-        <div className="map-wrap">
+        <div className={selected ? 'map-wrap has-toolbar' : 'map-wrap'}>
           <MapView
             docs={displayDocs}
             selectedId={selectedId}
@@ -606,6 +644,7 @@ export default function App() {
             onSelect={setSelectedId}
             onEdit={handleEdit}
             onZoom={setZoom}
+            onBasemapMissing={setBasemapMissing}
             showKm={showKm}
             renderVersion={renderVersion}
           />
@@ -649,6 +688,12 @@ export default function App() {
             </div>
           )}
 
+          <button className="map-toggle menu-toggle" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden>
+              <path d="M4 6h16M4 12h16M4 18h16" />
+            </svg>
+            Traces
+          </button>
           <div className="map-controls-right">
             <button
               className={showKm ? 'map-toggle active' : 'map-toggle'}
@@ -660,7 +705,19 @@ export default function App() {
             </button>
             <BasemapSwitcher value={basemap} onChange={handleBasemap} />
           </div>
-          {hint && <div className="map-hint">{hint}</div>}
+          <div className="bottom-center">
+            {touchAvailable && tool === 'edit' && selectedPoint && (
+              <button className="map-action danger" onClick={deleteSelectedPoint} disabled={routingBusy}>
+                Supprimer le point
+              </button>
+            )}
+            {touchAvailable && tool === 'draw' && (
+              <button className="map-action" onClick={() => setTool('edit')}>
+                Terminer le tracé
+              </button>
+            )}
+            {hint && <div className="map-hint">{hint}</div>}
+          </div>
           {dragging && <div className="drop-overlay">Déposez vos fichiers GPX</div>}
           {creating && (
             <NewTrackDialog

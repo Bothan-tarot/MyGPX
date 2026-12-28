@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import type { ProfilePoint } from '../lib/gpx/stats';
 import { formatDistance, formatElevation } from '../lib/format';
 
@@ -47,7 +47,10 @@ export function ElevationProfile({ profile, color, onHover }: Props) {
 
   const pts = useMemo(() => profile.filter((p): p is ElePoint => p.ele !== undefined), [profile]);
 
-  useEffect(() => setHoverIdx(null), [pts]);
+  useEffect(() => {
+    setHoverIdx(null);
+    onHover(null);
+  }, [pts, onHover]);
 
   const chart = useMemo(() => {
     if (pts.length < 2 || width <= PAD.l + PAD.r) return null;
@@ -81,7 +84,7 @@ export function ElevationProfile({ profile, color, onHover }: Props) {
     return { maxD, innerW, innerH, x, y, line, area, yTicks, xTicks };
   }, [pts, width]);
 
-  const handleMove = (e: MouseEvent<SVGSVGElement>) => {
+  const handleMove = (e: PointerEvent<SVGSVGElement>) => {
     if (!chart) return;
     const px = e.clientX - e.currentTarget.getBoundingClientRect().left;
     const d = Math.min(chart.maxD, Math.max(0, ((px - PAD.l) / chart.innerW) * chart.maxD));
@@ -90,7 +93,9 @@ export function ElevationProfile({ profile, color, onHover }: Props) {
     onHover(pts[i]);
   };
 
-  const handleLeave = () => {
+  const handleLeave = (e: PointerEvent<SVGSVGElement>) => {
+    // Au doigt, le repère reste en place une fois le doigt levé.
+    if (e.pointerType === 'touch') return;
     setHoverIdx(null);
     onHover(null);
   };
@@ -104,7 +109,7 @@ export function ElevationProfile({ profile, color, onHover }: Props) {
           {pts.length < 2 ? "Pas de données d'altitude pour ce fichier" : null}
         </div>
       ) : (
-        <svg width={width} height={HEIGHT} onMouseMove={handleMove} onMouseLeave={handleLeave}>
+        <svg width={width} height={HEIGHT} onPointerDown={handleMove} onPointerMove={handleMove} onPointerLeave={handleLeave}>
           {chart.yTicks.map((e) => (
             <g key={`y${e}`}>
               <line className="grid" x1={PAD.l} x2={width - PAD.r} y1={chart.y(e)} y2={chart.y(e)} />

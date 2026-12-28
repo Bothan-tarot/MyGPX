@@ -8,6 +8,7 @@ files:
   - electron/**/*
   - package.json
   - "!dist/_headers"
+  - "!dist/sw.js"
 fileAssociations:
   - ext: gpx
     name: Fichier GPX
