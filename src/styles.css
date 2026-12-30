@@ -46,14 +46,36 @@ body,
   border-bottom: 1px solid var(--border);
 }
 
+.title-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+
+.icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.dirty-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #d97706;
+}
+
 .sidebar-header h1 {
-  margin: 0 0 12px;
+  flex: 1;
+  margin: 0;
   font-size: 20px;
   letter-spacing: -0.02em;
 }
 
 .actions {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: 8px;
 }
 
@@ -352,6 +374,8 @@ body,
   display: block;
   cursor: crosshair;
   touch-action: none; /* le doigt parcourt le profil */
+  user-select: none; /* sinon, glisser sélectionne les graduations et bloque le geste suivant */
+  -webkit-user-select: none;
 }
 
 .profile-empty {
@@ -385,6 +409,50 @@ body,
   paint-order: stroke;
   stroke: #fff;
   stroke-width: 4px;
+}
+
+.profile svg.cutting {
+  cursor: col-resize;
+}
+
+.profile .cut-range {
+  fill: #facc15;
+  fill-opacity: 0.35;
+}
+
+.profile .cut-handle line {
+  stroke: #111827;
+  stroke-width: 2;
+}
+
+.profile .cut-handle rect {
+  fill: #facc15;
+  stroke: #111827;
+  stroke-width: 1.5;
+}
+
+.cut-panel {
+  width: 380px;
+  max-width: 100%;
+}
+
+.cut-panel .muted {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.cut-panel .btn {
+  padding: 8px 6px;
+}
+
+.btn.danger {
+  border-color: #fecaca;
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.btn.danger:hover:not(:disabled) {
+  background: #fee2e2;
 }
 
 /* ---------- Édition ---------- */
@@ -1079,6 +1147,11 @@ body,
   .floating-panel {
     width: 100%;
     max-width: 360px;
+  }
+
+  .title-row .icon-btn {
+    min-width: 40px;
+    min-height: 40px;
   }
 
   /* On zoome avec deux doigts ; la boussole reste, au-dessus des attributions. */

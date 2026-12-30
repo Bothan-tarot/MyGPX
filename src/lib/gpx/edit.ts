@@ -87,20 +87,12 @@ export function movePoint(doc: GpxDocument, ref: LineRef, index: number, [lon, l
   const line = getLine(doc, ref);
   if (!line?.[index]) return doc;
   const pts = line.slice();
-  // Altitude et heure conservées : un déplacement est en général un petit ajustement.
+  // Altitude conservée : un déplacement est en général un petit ajustement.
   pts[index] = { ...pts[index], lon, lat };
   return setLine(doc, ref, pts);
 }
 
-function interpolateTime(a?: string, b?: string): string | undefined {
-  if (!a || !b) return undefined;
-  const ta = Date.parse(a);
-  const tb = Date.parse(b);
-  if (!Number.isFinite(ta) || !Number.isFinite(tb)) return undefined;
-  return new Date((ta + tb) / 2).toISOString();
-}
-
-/** Insère un point avant `index`, en interpolant altitude et heure entre ses voisins. */
+/** Insère un point avant `index`, en interpolant l'altitude entre ses voisins. */
 export function insertPoint(doc: GpxDocument, ref: LineRef, index: number, [lon, lat]: LngLat): GpxDocument {
   const line = getLine(doc, ref);
   if (!line || index < 0 || index > line.length) return doc;
@@ -108,8 +100,6 @@ export function insertPoint(doc: GpxDocument, ref: LineRef, index: number, [lon,
   const next = line[index];
   const p: GpxPoint = { lat, lon };
   if (prev?.ele !== undefined && next?.ele !== undefined) p.ele = (prev.ele + next.ele) / 2;
-  const time = interpolateTime(prev?.time, next?.time);
-  if (time) p.time = time;
   const pts = line.slice();
   pts.splice(index, 0, p);
   return setLine(doc, ref, pts);
@@ -160,34 +150,6 @@ export function appendPoint(
 }
 
 // ---------- Polylignes ----------
-
-const suffix = (name: string | undefined, n: number) => (name ? `${name} (${n})` : undefined);
-
-/** Coupe une polyligne en deux au point `index` (dupliqué dans les deux parties). */
-export function splitLine(doc: GpxDocument, ref: LineRef, index: number): GpxDocument {
-  const line = getLine(doc, ref);
-  if (!line || index <= 0 || index >= line.length - 1) return doc;
-
-  if (ref.kind === 'track') {
-    const tracks = doc.tracks.flatMap((t): GpxTrack[] => {
-      if (t.id !== ref.trackId) return [t];
-      const seg = t.segments[ref.seg];
-      const a: GpxTrack = { ...t, name: suffix(t.name, 1), segments: [...t.segments.slice(0, ref.seg), seg.slice(0, index + 1)] };
-      const b: GpxTrack = { ...t, id: uid(), name: suffix(t.name, 2), segments: [seg.slice(index), ...t.segments.slice(ref.seg + 1)] };
-      return [a, b];
-    });
-    return { ...doc, tracks };
-  }
-
-  const routes = doc.routes.flatMap((r): GpxRoute[] => {
-    if (r.id !== ref.routeId) return [r];
-    return [
-      { ...r, name: suffix(r.name, 1), points: r.points.slice(0, index + 1) },
-      { ...r, id: uid(), name: suffix(r.name, 2), points: r.points.slice(index) },
-    ];
-  });
-  return { ...doc, routes };
-}
 
 /**
  * Inverse une polyligne. Le profil d'une étape est porté par son point d'arrivée :
@@ -332,7 +294,7 @@ export function createDocument(name = 'Nouvelle trace'): GpxDocument {
     fileName: `${name}.gpx`,
     color: '#e11d48',
     visible: true,
-    metadata: { name, time: new Date().toISOString() },
+    metadata: { name },
     waypoints: [],
     tracks: [],
     routes: [],

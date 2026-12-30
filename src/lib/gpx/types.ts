@@ -1,12 +1,14 @@
-/** Modèle de données GPX 1.1 (sous-ensemble utile), indépendant de l'interface. */
+/**
+ * Modèle de données GPX 1.1, indépendant de l'interface. Volontairement réduit à la
+ * préparation de parcours : ce qui n'est pas ici (heures, données de performance,
+ * descriptions, auteur…) est ignoré à l'ouverture et absent des fichiers enregistrés.
+ */
 
 export interface GpxPoint {
   lat: number;
   lon: number;
   /** Altitude en mètres */
   ele?: number;
-  /** Horodatage ISO 8601, conservé tel quel */
-  time?: string;
   /**
    * Point de contrôle (point cliqué lors d'un tracé) : vaut l'identifiant du profil
    * de l'étape qui y arrive ('straight' pour une ligne droite). Les points calculés
@@ -16,32 +18,26 @@ export interface GpxPoint {
   ctrl?: string;
 }
 
-export interface GpxWaypoint extends GpxPoint {
+export interface GpxWaypoint {
+  lat: number;
+  lon: number;
   name?: string;
-  desc?: string;
-  sym?: string;
 }
 
 export interface GpxTrack {
   id: string;
   name?: string;
-  desc?: string;
-  type?: string;
   segments: GpxPoint[][];
 }
 
 export interface GpxRoute {
   id: string;
   name?: string;
-  desc?: string;
-  points: GpxWaypoint[];
+  points: GpxPoint[];
 }
 
 export interface GpxMetadata {
   name?: string;
-  desc?: string;
-  author?: string;
-  time?: string;
 }
 
 export interface GpxDocument {

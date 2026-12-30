@@ -17,7 +17,6 @@ export interface WaypointProps {
   index: number;
   color: string;
   name: string;
-  desc: string;
 }
 
 export interface VertexProps {
@@ -65,7 +64,7 @@ export function docsToWaypoints(docs: GpxDocument[]): FeatureCollection<Point, W
       .flatMap((doc) =>
         doc.waypoints.map((w, index) => ({
           type: 'Feature' as const,
-          properties: { docId: doc.id, index, color: doc.color, name: w.name ?? '', desc: w.desc ?? '' },
+          properties: { docId: doc.id, index, color: doc.color, name: w.name ?? '' },
           geometry: { type: 'Point' as const, coordinates: [w.lon, w.lat] },
         })),
       ),

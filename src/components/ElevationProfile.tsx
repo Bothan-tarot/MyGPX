@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
+import type { CutRange } from '../lib/gpx/cut';
 import type { ProfilePoint } from '../lib/gpx/stats';
 import { formatDistance, formatElevation } from '../lib/format';
 
@@ -6,6 +7,10 @@ interface Props {
   profile: ProfilePoint[];
   color: string;
   onHover: (p: ProfilePoint | null) => void;
+  /** Outil Couper : le profil sert à choisir une position ou un intervalle */
+  cutting: boolean;
+  range: CutRange | null;
+  onRange: (r: CutRange) => void;
 }
 
 type ElePoint = ProfilePoint & { ele: number };
@@ -32,7 +37,7 @@ function nearestIndex(pts: ElePoint[], d: number): number {
   return d - pts[lo].d < pts[hi].d - d ? lo : hi;
 }
 
-export function ElevationProfile({ profile, color, onHover }: Props) {
+export function ElevationProfile({ profile, color, onHover, cutting, range, onRange }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
@@ -45,7 +50,13 @@ export function ElevationProfile({ profile, color, onHover }: Props) {
     return () => ro.disconnect();
   }, []);
 
-  const pts = useMemo(() => profile.filter((p): p is ElePoint => p.ele !== undefined), [profile]);
+  /** Sélection en cours : borne fixe, et position d'appui (un simple clic ne déplace pas tout) */
+  const drag = useRef<{ fixed: number; startX: number; moved: boolean } | null>(null);
+
+  const elevated = useMemo(() => profile.filter((p): p is ElePoint => p.ele !== undefined), [profile]);
+  // Sans altitude, l'outil Couper garde une ligne plate comme repère de distance.
+  const flat = elevated.length < 2 && cutting;
+  const pts = useMemo(() => (flat ? profile.map((p) => ({ ...p, ele: 0 })) : elevated), [flat, profile, elevated]);
 
   useEffect(() => {
     setHoverIdx(null);
@@ -54,7 +65,7 @@ export function ElevationProfile({ profile, color, onHover }: Props) {
 
   const chart = useMemo(() => {
     if (pts.length < 2 || width <= PAD.l + PAD.r) return null;
-    const maxD = pts[pts.length - 1].d || 1;
+    const maxD = profile[profile.length - 1].d || 1;
     let minE = Math.min(...pts.map((p) => p.ele));
     let maxE = Math.max(...pts.map((p) => p.ele));
     if (maxE - minE < 20) {
@@ -72,7 +83,8 @@ export function ElevationProfile({ profile, color, onHover }: Props) {
     const y = (e: number) => PAD.t + (1 - (e - minE) / (maxE - minE)) * innerH;
 
     const line = pts.map((p, i) => `${i ? 'L' : 'M'}${x(p.d).toFixed(1)},${y(p.ele).toFixed(1)}`).join('');
-    const area = `${line}L${x(maxD).toFixed(1)},${PAD.t + innerH}L${PAD.l},${PAD.t + innerH}Z`;
+    // Fermée à l'aplomb des points extrêmes : les bouts sans altitude restent vides.
+    const area = `${line}L${x(pts[pts.length - 1].d).toFixed(1)},${PAD.t + innerH}L${x(pts[0].d).toFixed(1)},${PAD.t + innerH}Z`;
 
     const yTicks: number[] = [];
     for (let e = minE; e <= maxE + 1e-9; e += yStep) yTicks.push(e);
@@ -82,12 +94,47 @@ export function ElevationProfile({ profile, color, onHover }: Props) {
     for (let d = 0; d <= maxD + 1e-9; d += xStep) xTicks.push(d);
 
     return { maxD, innerW, innerH, x, y, line, area, yTicks, xTicks };
-  }, [pts, width]);
+  }, [pts, profile, width]);
+
+  const pointerX = (e: PointerEvent<SVGSVGElement>) => e.clientX - e.currentTarget.getBoundingClientRect().left;
+
+  const distanceAt = (px: number) =>
+    chart ? Math.min(chart.maxD, Math.max(0, ((px - PAD.l) / chart.innerW) * chart.maxD)) : 0;
+
+  const select = (d1: number, d2: number) => onRange({ a: Math.min(d1, d2), b: Math.max(d1, d2) });
+
+  const handleDown = (e: PointerEvent<SVGSVGElement>) => {
+    handleMove(e);
+    if (!cutting || !chart || e.button !== 0) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const px = pointerX(e);
+    const reach = e.pointerType === 'touch' ? 24 : 8;
+    // Près d'une borne : on la déplace. Ailleurs : on commence une nouvelle sélection.
+    if (range) {
+      const [near, far] = [range.a, range.b].sort((p, q) => Math.abs(chart.x(p) - px) - Math.abs(chart.x(q) - px));
+      if (Math.abs(chart.x(near) - px) <= reach) {
+        drag.current = { fixed: far, startX: px, moved: false };
+        return;
+      }
+    }
+    const d = distanceAt(px);
+    drag.current = { fixed: d, startX: px, moved: false };
+    select(d, d);
+  };
+
+  const handleUp = () => {
+    drag.current = null;
+  };
 
   const handleMove = (e: PointerEvent<SVGSVGElement>) => {
     if (!chart) return;
-    const px = e.clientX - e.currentTarget.getBoundingClientRect().left;
-    const d = Math.min(chart.maxD, Math.max(0, ((px - PAD.l) / chart.innerW) * chart.maxD));
+    const px = pointerX(e);
+    const d = distanceAt(px);
+    const g = drag.current;
+    if (g) {
+      if (Math.abs(px - g.startX) >= 4) g.moved = true;
+      if (g.moved) select(g.fixed, d);
+    }
     const i = nearestIndex(pts, d);
     setHoverIdx(i);
     onHover(pts[i]);
@@ -109,8 +156,8 @@ export function ElevationProfile({ profile, color, onHover }: Props) {
           {pts.length < 2 ? "Pas de données d'altitude pour ce fichier" : null}
         </div>
       ) : (
-        <svg width={width} height={HEIGHT} onPointerDown={handleMove} onPointerMove={handleMove} onPointerLeave={handleLeave}>
-          {chart.yTicks.map((e) => (
+        <svg width={width} height={HEIGHT} className={cutting ? 'cutting' : undefined} onPointerDown={handleDown} onPointerUp={handleUp} onPointerCancel={handleUp} onPointerMove={handleMove} onPointerLeave={handleLeave}>
+          {!flat && chart.yTicks.map((e) => (
             <g key={`y${e}`}>
               <line className="grid" x1={PAD.l} x2={width - PAD.r} y1={chart.y(e)} y2={chart.y(e)} />
               <text className="tick" x={PAD.l - 6} y={chart.y(e)} textAnchor="end" dominantBaseline="middle">
@@ -125,6 +172,17 @@ export function ElevationProfile({ profile, color, onHover }: Props) {
           ))}
           <path d={chart.area} fill={color} fillOpacity={0.18} />
           <path d={chart.line} fill="none" stroke={color} strokeWidth={2} strokeLinejoin="round" />
+          {cutting && range && (
+            <g pointerEvents="none">
+              <rect className="cut-range" x={chart.x(range.a)} width={chart.x(range.b) - chart.x(range.a)} y={PAD.t} height={chart.innerH} />
+              {[range.a, range.b].map((d, i) => (
+                <g key={i} className="cut-handle" transform={`translate(${chart.x(d)} 0)`}>
+                  <line y1={PAD.t - 6} y2={PAD.t + chart.innerH} />
+                  <rect x={-5} y={PAD.t + chart.innerH / 2 - 14} width={10} height={28} rx={3} />
+                </g>
+              ))}
+            </g>
+          )}
           {hp && (
             <g pointerEvents="none">
               <line className="cursor" x1={chart.x(hp.d)} x2={chart.x(hp.d)} y1={PAD.t} y2={PAD.t + chart.innerH} />
@@ -135,7 +193,8 @@ export function ElevationProfile({ profile, color, onHover }: Props) {
                 y={PAD.t + 2}
                 textAnchor="middle"
               >
-                {formatDistance(hp.d)} · {formatElevation(hp.ele)}
+                {formatDistance(hp.d)}
+                {!flat && ` · ${formatElevation(hp.ele)}`}
               </text>
             </g>
           )}

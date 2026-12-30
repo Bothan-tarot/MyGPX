@@ -21,12 +21,12 @@ const SAMPLE = `<?xml version="1.0" encoding="UTF-8"?>
 describe('parseGpx', () => {
   it('lit métadonnées, waypoints, traces et itinéraires', () => {
     const doc = parseGpx(SAMPLE, 'test.gpx');
-    expect(doc.metadata).toEqual({ name: 'Boucle & test', author: 'Moi' });
-    expect(doc.waypoints).toEqual([{ lat: 45, lon: 6, ele: 1000, name: 'Départ' }]);
+    expect(doc.metadata).toEqual({ name: 'Boucle & test' });
+    expect(doc.waypoints).toEqual([{ lat: 45, lon: 6, name: 'Départ' }]);
     expect(doc.tracks).toHaveLength(1);
     expect(doc.tracks[0].name).toBe('Trace 1');
     expect(doc.tracks[0].segments[0]).toHaveLength(3);
-    expect(doc.tracks[0].segments[0][1]).toEqual({ lat: 45.001, lon: 6, ele: 1010, time: '2026-01-01T10:05:00Z' });
+    expect(doc.tracks[0].segments[0][1]).toEqual({ lat: 45.001, lon: 6, ele: 1010 });
     expect(doc.routes[0].points).toHaveLength(2);
   });
 
@@ -55,6 +55,18 @@ describe('serializeGpx', () => {
     expect(again.routes.map((r) => [r.name, r.points])).toEqual(doc.routes.map((r) => [r.name, r.points]));
   });
 
+  it("n'écrit que l'utile : ni heures, ni descriptions, ni données de performance", () => {
+    const rich = `<gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1" xmlns:g="urn:garmin">
+      <metadata><name>N</name><desc>d</desc><author><name>a</name></author><time>2026-01-01T10:00:00Z</time></metadata>
+      <wpt lat="1" lon="2"><ele>5</ele><time>2026-01-01T10:00:00Z</time><name>W</name><desc>d</desc><sym>Flag</sym></wpt>
+      <rte><name>R</name><desc>d</desc><rtept lat="1" lon="2"><ele>7</ele><name>x</name></rtept></rte>
+      <trk><name>T</name><desc>d</desc><type>running</type><trkseg><trkpt lat="1" lon="2"><ele>3</ele>
+        <time>2026-01-01T10:00:00Z</time><extensions><g:hr>140</g:hr></extensions></trkpt></trkseg></trk></gpx>`;
+    const dom = new DOMParser().parseFromString(serializeGpx(parseGpx(rich, 'x.gpx')), 'application/xml');
+    const tags = Array.from(dom.getElementsByTagName('*'), (e) => e.localName);
+    expect(tags).toEqual(['gpx', 'metadata', 'name', 'wpt', 'name', 'rte', 'name', 'rtept', 'ele', 'trk', 'name', 'trkseg', 'trkpt', 'ele']);
+  });
+
   it('échappe les caractères spéciaux', () => {
     const xml = serializeGpx(parseGpx(SAMPLE, 'test.gpx'));
     expect(xml).toContain('<name>Boucle &amp; test</name>');
@@ -66,13 +78,12 @@ describe('stats', () => {
     expect(haversine({ lat: 45, lon: 6 }, { lat: 45.001, lon: 6 })).toBeCloseTo(111.2, 0);
   });
 
-  it('calcule distance, dénivelé et durée', () => {
+  it('calcule distance et dénivelé', () => {
     const s = computeStats(parseGpx(SAMPLE, 'test.gpx'));
     expect(s.gain).toBe(10);
     expect(s.loss).toBe(9);
     expect(s.minEle).toBe(1000);
     expect(s.maxEle).toBe(1010);
-    expect(s.duration).toBe(600);
     expect(s.points).toBe(5);
   });
 
@@ -102,7 +113,7 @@ describe('points de contrôle (extension MyGpx)', () => {
   it('produisent un GPX valide : espace de noms déclaré, extension en dernier', () => {
     const xml = serializeGpx(routed());
     expect(xml).toContain('xmlns:mygpx="https://github.com/Bothan-tarot/MyGPX/xmlns/1"');
-    expect(xml).toMatch(/<time>2026-01-01T10:00:00Z<\/time>\s*<extensions><mygpx:ctrl>running<\/mygpx:ctrl><\/extensions>\s*<\/trkpt>/);
+    expect(xml).toMatch(/<ele>1000<\/ele>\s*<extensions><mygpx:ctrl>running<\/mygpx:ctrl><\/extensions>\s*<\/trkpt>/);
     expect(new DOMParser().parseFromString(xml, 'application/xml').getElementsByTagName('parsererror')).toHaveLength(0);
   });
 

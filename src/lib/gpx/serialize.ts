@@ -17,17 +17,11 @@ function tag(name: string, value: string | undefined, indent: string): string {
   return value === undefined ? '' : `${indent}<${name}>${esc(value)}</${name}>\n`;
 }
 
-function point(name: string, p: GpxPoint | GpxWaypoint, indent: string): string {
+function point(name: string, p: GpxPoint & GpxWaypoint, indent: string): string {
   const inner = indent + '  ';
   let body = '';
   if (p.ele !== undefined) body += `${inner}<ele>${elev(p.ele)}</ele>\n`;
-  body += tag('time', p.time, inner);
-  if ('name' in p || 'desc' in p || 'sym' in p) {
-    const w = p as GpxWaypoint;
-    body += tag('name', w.name, inner);
-    body += tag('desc', w.desc, inner);
-    body += tag('sym', w.sym, inner);
-  }
+  body += tag('name', p.name, inner);
   // <extensions> doit être le dernier enfant du point (schéma GPX 1.1).
   if (p.ctrl !== undefined) {
     body += `${inner}<extensions><${MYGPX_PREFIX}:ctrl>${esc(p.ctrl)}</${MYGPX_PREFIX}:ctrl></extensions>\n`;
@@ -50,21 +44,13 @@ export function serializeGpx(doc: GpxDocument): string {
     'xsi:schemaLocation="http://www.topografix.com/GPX/1/1 http://www.topografix.com/GPX/1/1/gpx.xsd">\n';
 
   // L'ordre des éléments est imposé par le schéma : metadata, wpt, rte, trk.
-  if (m.name || m.desc || m.author || m.time) {
-    out += '  <metadata>\n';
-    out += tag('name', m.name, '    ');
-    out += tag('desc', m.desc, '    ');
-    if (m.author) out += `    <author>\n${tag('name', m.author, '      ')}    </author>\n`;
-    out += tag('time', m.time, '    ');
-    out += '  </metadata>\n';
-  }
+  if (m.name) out += `  <metadata>\n${tag('name', m.name, '    ')}  </metadata>\n`;
 
-  for (const w of doc.waypoints) out += point('wpt', w, '  ');
+  for (const { lat, lon, name } of doc.waypoints) out += point('wpt', { lat, lon, name }, '  ');
 
   for (const r of doc.routes) {
     out += '  <rte>\n';
     out += tag('name', r.name, '    ');
-    out += tag('desc', r.desc, '    ');
     for (const p of r.points) out += point('rtept', p, '    ');
     out += '  </rte>\n';
   }
@@ -72,8 +58,6 @@ export function serializeGpx(doc: GpxDocument): string {
   for (const t of doc.tracks) {
     out += '  <trk>\n';
     out += tag('name', t.name, '    ');
-    out += tag('desc', t.desc, '    ');
-    out += tag('type', t.type, '    ');
     for (const seg of t.segments) {
       out += '    <trkseg>\n';
       for (const p of seg) out += point('trkpt', p, '      ');

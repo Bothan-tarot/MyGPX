@@ -16,6 +16,15 @@ interface SaveFilePickerOptions {
   types?: FilePickerAcceptType[];
 }
 
+interface FileSystemHandle {
+  queryPermission?: (d: { mode: 'read' | 'readwrite' }) => Promise<PermissionState>;
+  requestPermission?: (d: { mode: 'read' | 'readwrite' }) => Promise<PermissionState>;
+}
+
+interface DataTransferItem {
+  getAsFileSystemHandle?: () => Promise<FileSystemHandle | null>;
+}
+
 interface Window {
   showOpenFilePicker?: (options?: OpenFilePickerOptions) => Promise<FileSystemFileHandle[]>;
   showSaveFilePicker?: (options?: SaveFilePickerOptions) => Promise<FileSystemFileHandle>;

@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('mygpxDesktop', {
   platform: process.platform,
   openGpxFiles: () => ipcRenderer.invoke('mygpx:open-dialog'),
   saveGpxFile: (suggestedName, content) => ipcRenderer.invoke('mygpx:save-dialog', suggestedName, content),
+  writeGpxFile: (path, content) => ipcRenderer.invoke('mygpx:write-file', path, content),
   /** Abonnement aux fichiers ouverts depuis le système ; renvoie ceux déjà en attente. */
   onOpenFiles: (callback) => {
     const listener = (_event, files) => callback(files);

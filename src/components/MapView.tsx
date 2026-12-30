@@ -44,7 +44,7 @@ export type MapEdit =
   | { type: 'move'; key: string; index: number; lngLat: LngLat }
   | { type: 'insert'; key: string; index: number; lngLat: LngLat }
   | { type: 'delete'; key: string; index: number }
-  | { type: 'split'; key: string; index: number }
+  | { type: 'cut-at'; lngLat: LngLat }
   | { type: 'append'; lngLat: LngLat }
   | { type: 'select-point'; key: string; index: number }
   | { type: 'clear-selection' }
@@ -75,6 +75,8 @@ interface Props {
   onZoom: (zoom: number) => void;
   /** Le fond de carte n'a pas pu être chargé (hors ligne…) : les traces sont affichées sans lui */
   onBasemapMissing: (missing: boolean) => void;
+  /** Sélection de l'outil Couper : portions surlignées et extrémités */
+  cut: { lines: LngLat[][]; ends: LngLat[] } | null;
   /** Afficher les bornes kilométriques des traces visibles */
   showKm: boolean;
   /** À incrémenter pour forcer le rafraîchissement des données (ex. après un échec) */
@@ -90,6 +92,8 @@ const TOUCH_HIT_RADIUS = 20; // px, un doigt est bien moins précis qu'une souri
 const ID = {
   lines: 'mygpx-lines',
   casing: 'mygpx-lines-casing',
+  cut: 'mygpx-cut',
+  cutEnds: 'mygpx-cut-ends',
   rubber: 'mygpx-rubber',
   mid: 'mygpx-midpoints',
   vert: 'mygpx-vertices',
@@ -111,7 +115,7 @@ const EMPTY: FeatureCollection = { type: 'FeatureCollection', features: [] };
 /** Ajoute nos sources/couches. À rappeler après chaque changement de fond de carte. */
 function addOverlay(map: MlMap) {
   if (map.getSource(ID.lines)) return;
-  for (const id of [ID.lines, ID.km, ID.rubber, ID.mid, ID.vert, ID.selVert, ID.wpt, ID.hover]) {
+  for (const id of [ID.lines, ID.cut, ID.cutEnds, ID.km, ID.rubber, ID.mid, ID.vert, ID.selVert, ID.wpt, ID.hover]) {
     map.addSource(id, { type: 'geojson', data: EMPTY });
   }
   const round = { 'line-join': 'round', 'line-cap': 'round' } as const;
@@ -129,6 +133,13 @@ function addOverlay(map: MlMap) {
     source: ID.lines,
     layout: round,
     paint: { 'line-color': ['get', 'color'], 'line-width': ['case', ['get', 'selected'], 5, 3] },
+  });
+  map.addLayer({
+    id: ID.cut,
+    type: 'line',
+    source: ID.cut,
+    layout: round,
+    paint: { 'line-color': '#facc15', 'line-width': 7 },
   });
   // Bornes km : icônes générées à la demande (voir drawKmBadge). La détection de
   // collision de MapLibre masque celles qui se chevauchent, en gardant d'abord
@@ -196,6 +207,17 @@ function addOverlay(map: MlMap) {
       'circle-color': ['get', 'color'],
       'circle-stroke-color': '#ffffff',
       'circle-stroke-width': 2,
+    },
+  });
+  map.addLayer({
+    id: ID.cutEnds,
+    type: 'circle',
+    source: ID.cutEnds,
+    paint: {
+      'circle-radius': 8,
+      'circle-color': '#facc15',
+      'circle-stroke-color': '#111827',
+      'circle-stroke-width': 2.5,
     },
   });
   map.addLayer({
@@ -290,7 +312,7 @@ export function MapView(props: Props) {
     rendered.current.wpt = docsToWaypoints(docs);
     setData(map, ID.lines, rendered.current.lines);
     setData(map, ID.wpt, rendered.current.wpt);
-    setData(map, ID.vert, editing ? docToVertices(editing) : EMPTY);
+    setData(map, ID.vert, editing && tool !== 'cut' ? docToVertices(editing) : EMPTY);
     const mid = editing && tool === 'edit' ? docToMidpoints(editing) : EMPTY;
     // Au doigt, seules les poignées du point sélectionné se glissent : on ne montre qu'elles.
     const usable = matches(TOUCH_PRIMARY)
@@ -300,6 +322,16 @@ export function MapView(props: Props) {
     setData(map, ID.km, showKm ? docsToKilometers(docs, selectedId) : EMPTY);
     const sp = editing && selectedPoint ? getPoint(editing, selectedPoint) : undefined;
     setData(map, ID.selVert, sp ? pointFeature([sp.lon, sp.lat]) : EMPTY);
+  };
+
+  const refreshCut = (map: MlMap) => {
+    const { cut } = latest.current;
+    const features = <G extends LineString | Point>(geometries: G[]): FeatureCollection<G> => ({
+      type: 'FeatureCollection',
+      features: geometries.map((geometry) => ({ type: 'Feature', properties: {}, geometry })),
+    });
+    setData(map, ID.cut, features((cut?.lines ?? []).map((coordinates) => ({ type: 'LineString', coordinates }))));
+    setData(map, ID.cutEnds, features((cut?.ends ?? []).map((coordinates) => ({ type: 'Point', coordinates }))));
   };
 
   const refreshHover = (map: MlMap) => {
@@ -330,6 +362,7 @@ export function MapView(props: Props) {
       addOverlay(map);
       refreshData(map);
       refreshHover(map);
+      refreshCut(map);
       latest.current.onBasemapMissing(blankRef.current);
     });
     // Style du fond inaccessible (hors ligne) : sans style, MapLibre n'afficherait rien,
@@ -406,7 +439,9 @@ export function MapView(props: Props) {
           best = f;
         }
       }
-      return best ?? features.find((f) => f.layer.id === ID.lines);
+      // Là où plusieurs traces se superposent, celle qui est sélectionnée d'abord.
+      const lines = features.filter((f) => f.layer.id === ID.lines);
+      return best ?? lines.find((f) => f.properties.selected) ?? lines[0];
     };
 
     const isOwnWaypoint = (f: MapGeoJSONFeature) =>
@@ -421,16 +456,11 @@ export function MapView(props: Props) {
     };
 
     const showWaypointInfo = (f: MapGeoJSONFeature) => {
-      const { name, desc } = f.properties as WaypointProps;
+      const { name } = f.properties as WaypointProps;
       const el = document.createElement('div');
       const title = document.createElement('strong');
       title.textContent = name || 'Point de passage';
       el.append(title);
-      if (desc) {
-        const p = document.createElement('div');
-        p.textContent = desc;
-        el.append(p);
-      }
       showPopup((f.geometry as Point).coordinates as LngLat, el);
     };
 
@@ -476,7 +506,8 @@ export function MapView(props: Props) {
       const { tool, onEdit, onSelect } = latest.current;
       const lngLat: LngLat = [e.lngLat.lng, e.lngLat.lat];
       // Au doigt, une poignée voisine ne doit pas empêcher d'atteindre un point.
-      const f = hit(e.point, (f) => !touching || f.layer.id !== ID.mid);
+      // Outil Couper : seules les lignes comptent.
+      const f = hit(e.point, (f) => tool !== 'cut' && (!touching || f.layer.id !== ID.mid));
       const layer = f?.layer.id;
       const vertex = f && layer === ID.vert ? (f.properties as { key: string; index: number }) : null;
 
@@ -488,8 +519,9 @@ export function MapView(props: Props) {
           onEdit({ type: 'add-waypoint', lngLat });
           return;
         case 'cut':
-          if (vertex) {
-            onEdit({ type: 'split', key: vertex.key, index: vertex.index });
+          // N'importe où sur la trace sélectionnée, pas seulement sur un de ses points.
+          if (f && layer === ID.lines && f.properties.docId === latest.current.selectedId) {
+            onEdit({ type: 'cut-at', lngLat });
             return;
           }
           break;
@@ -687,7 +719,6 @@ export function MapView(props: Props) {
       let cursor = '';
       if (tool === 'draw' || tool === 'waypoint') cursor = 'crosshair';
       else if (tool === 'edit' && f && (layer === ID.vert || layer === ID.mid || isOwnWaypoint(f))) cursor = 'move';
-      else if (tool === 'cut' && layer === ID.vert) cursor = 'pointer';
       else if (layer === ID.lines || layer === ID.wpt) cursor = 'pointer';
       canvas.style.cursor = cursor;
     });
@@ -727,6 +758,12 @@ export function MapView(props: Props) {
     if (map?.getSource(ID.hover)) refreshHover(map);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hover]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (map?.getSource(ID.cut)) refreshCut(map);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.cut]);
 
   // Hors du mode Tracer, ou si le point d'ancrage change, la ligne de guidage est effacée.
   useEffect(() => {

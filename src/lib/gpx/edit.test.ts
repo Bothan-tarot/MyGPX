@@ -15,14 +15,12 @@ import {
   renameWaypoint,
   reverseDocument,
   simplifyLine,
-  splitLine,
   type LineRef,
 } from './edit';
 
-const pt = (lat: number, lon: number, ele?: number, time?: string): GpxPoint => {
+const pt = (lat: number, lon: number, ele?: number): GpxPoint => {
   const p: GpxPoint = { lat, lon };
   if (ele !== undefined) p.ele = ele;
-  if (time) p.time = time;
   return p;
 };
 
@@ -35,7 +33,7 @@ function makeDoc(): GpxDocument {
         id: 'T1',
         name: 'Trace',
         segments: [
-          [pt(45, 6, 100, '2026-01-01T10:00:00Z'), pt(45.001, 6, 200, '2026-01-01T10:10:00Z'), pt(45.002, 6, 150)],
+          [pt(45, 6, 100), pt(45.001, 6, 200), pt(45.002, 6, 150)],
           [pt(46, 7), pt(46.1, 7)],
         ],
       },
@@ -71,7 +69,7 @@ describe('édition de points', () => {
     const next = insertPoint(makeDoc(), seg0, 1, [6, 45.0005]);
     const line = getLine(next, seg0)!;
     expect(line).toHaveLength(4);
-    expect(line[1]).toEqual({ lat: 45.0005, lon: 6, ele: 150, time: '2026-01-01T10:05:00.000Z' });
+    expect(line[1]).toEqual({ lat: 45.0005, lon: 6, ele: 150 });
   });
 
   it('supprime un point, puis le segment et la trace devenus vides', () => {
@@ -102,24 +100,6 @@ describe('édition de points', () => {
 });
 
 describe('opérations sur les traces', () => {
-  it('coupe un segment en deux traces', () => {
-    const next = splitLine(makeDoc(), seg0, 1);
-    expect(next.tracks).toHaveLength(2);
-    expect(next.tracks[0].name).toBe('Trace (1)');
-    expect(next.tracks[0].segments).toHaveLength(1);
-    expect(next.tracks[0].segments[0]).toHaveLength(2);
-    expect(next.tracks[1].name).toBe('Trace (2)');
-    // Le point de coupe est présent des deux côtés ; le segment suivant suit la 2e partie.
-    expect(next.tracks[1].segments[0][0]).toEqual(next.tracks[0].segments[0][1]);
-    expect(next.tracks[1].segments).toHaveLength(2);
-  });
-
-  it('ne coupe pas aux extrémités', () => {
-    const doc = makeDoc();
-    expect(splitLine(doc, seg0, 0)).toBe(doc);
-    expect(splitLine(doc, seg0, 2)).toBe(doc);
-  });
-
   it('inverse le sens de parcours', () => {
     const rev = reverseDocument(makeDoc());
     expect(rev.tracks[0].segments[0]).toEqual([pt(46.1, 7), pt(46, 7)]);

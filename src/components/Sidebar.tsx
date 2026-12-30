@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { GpxDocument } from '../lib/gpx/types';
 import type { DocStats } from '../lib/gpx/stats';
-import { formatDistance, formatDuration, formatElevation, formatInt } from '../lib/format';
+import { formatDistance, formatElevation, formatInt } from '../lib/format';
 
 interface Props {
   /** Volet ouvert (petit écran seulement ; ailleurs la barre est toujours visible) */
@@ -12,6 +12,13 @@ interface Props {
   onNew: () => void;
   onOpen: () => void;
   onExport: () => void;
+  onSave: () => void;
+  /** Traces modifiées depuis leur dernier enregistrement */
+  dirtyIds: Set<string>;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
   onSelect: (id: string) => void;
   onZoom: (id: string) => void;
   onUpdate: (id: string, patch: Partial<Pick<GpxDocument, 'color' | 'visible'>>) => void;
@@ -48,6 +55,8 @@ const SoloIcon = () =>
     </>,
   );
 const FitIcon = () => svg(<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />);
+const UndoIcon = () => svg(<path d="M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />);
+const RedoIcon = () => svg(<path d="m15 14 5-5-5-5M20 9H9.5a5.5 5.5 0 0 0 0 11H13" />);
 const CloseIcon = () => svg(<path d="M6 6l12 12M18 6 6 18" />);
 
 export function Sidebar(props: Props) {
@@ -58,7 +67,15 @@ export function Sidebar(props: Props) {
   return (
     <aside className={props.open ? 'sidebar open' : 'sidebar'}>
       <header className="sidebar-header">
-        <h1>MyGpx</h1>
+        <div className="title-row">
+          <h1>MyGpx</h1>
+          <button className="icon-btn" title="Annuler (Ctrl+Z)" aria-label="Annuler" onClick={props.onUndo} disabled={!props.canUndo}>
+            <UndoIcon />
+          </button>
+          <button className="icon-btn" title="Rétablir (Ctrl+Y)" aria-label="Rétablir" onClick={props.onRedo} disabled={!props.canRedo}>
+            <RedoIcon />
+          </button>
+        </div>
         <div className="actions">
           <button className="btn" onClick={props.onNew} title="Créer une trace (nom, couleur) et commencer à tracer">
             Nouveau
@@ -66,8 +83,16 @@ export function Sidebar(props: Props) {
           <button className="btn primary" onClick={props.onOpen}>
             Ouvrir…
           </button>
-          <button className="btn" onClick={props.onExport} disabled={!selectedId}>
-            Exporter
+          <button
+            className="btn"
+            onClick={props.onSave}
+            disabled={!selectedId || !props.dirtyIds.has(selectedId)}
+            title="Enregistrer les modifications dans le fichier de la trace (Ctrl+S)"
+          >
+            Enregistrer
+          </button>
+          <button className="btn" onClick={props.onExport} disabled={!selectedId} title="Enregistrer une copie dans un nouveau fichier GPX">
+            Exporter…
           </button>
         </div>
       </header>
@@ -119,6 +144,7 @@ export function Sidebar(props: Props) {
                   onClick={(e) => e.stopPropagation()}
                   onChange={(e) => props.onUpdate(doc.id, { color: e.target.value })}
                 />
+                {props.dirtyIds.has(doc.id) && <span className="dirty-dot" role="img" aria-label="Modifications non enregistrées" title="Modifications non enregistrées dans un fichier (Ctrl+S)" />}
                 <DocName doc={doc} onRename={(name) => props.onRename(doc.id, name)} />
                 <span className="row-actions">
                   {docs.length > 1 && (
@@ -180,12 +206,11 @@ export function Sidebar(props: Props) {
           <h2>Statistiques</h2>
           <dl>
             <Stat label="Distance" value={formatDistance(selectedStats.distance)} />
-            <Stat label="Durée" value={formatDuration(selectedStats.duration)} />
+            <Stat label="Points" value={formatInt(selectedStats.points)} />
             <Stat label="D+" value={formatElevation(selectedStats.gain)} />
             <Stat label="D−" value={formatElevation(selectedStats.loss)} />
             <Stat label="Alt. min" value={formatElevation(selectedStats.minEle)} />
             <Stat label="Alt. max" value={formatElevation(selectedStats.maxEle)} />
-            <Stat label="Points" value={formatInt(selectedStats.points)} />
             <Stat
               label="Contenu"
               value={`${selectedStats.tracks} trace(s), ${selectedStats.routes} itin., ${selectedStats.waypoints} wpt`}

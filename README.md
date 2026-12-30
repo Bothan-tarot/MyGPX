@@ -34,12 +34,15 @@ Un fichier de test est fourni : `samples/exemple-boucle.gpx`.
   une poignée voisine pour insérer un point ; boutons « Supprimer le point » et « Terminer le tracé ».
   Sur petit écran, la liste des traces s'ouvre avec le bouton « Traces »
 - Version web installable et utilisable hors ligne (voir « Hors ligne »)
-- Statistiques : distance, durée, D+ / D−, altitudes min / max
+- Statistiques : distance, D+ / D−, altitudes min / max
 - Profil altimétrique interactif, synchronisé avec la carte, repliable (flèche du volet)
 - Session conservée : les traces ouvertes, la sélection et la position de la carte sont
   retrouvées au rechargement (stockage local du navigateur)
 - Bornes kilométriques sur toutes les traces affichées (bouton « Bornes km »)
 - Export en GPX 1.1
+- Enregistrement (bouton ou Ctrl+S) dans le fichier de la trace, sans redemander où ; un point orange
+  signale les modifications non enregistrées.
+  Firefox, Safari et les téléphones ne permettent pas de réécrire un fichier : Ctrl+S y télécharge une copie
 - Édition (barre d'outils sur la carte) :
   - **Modifier** (M) : glisser un point pour le déplacer, glisser une poignée blanche pour insérer
     un point, clic droit ou Suppr pour supprimer, clic sur un point de passage pour le renommer
@@ -51,10 +54,14 @@ Un fichier de test est fourni : `samples/exemple-boucle.gpx`.
     Sur une trace tracée ainsi, seuls les points cliqués (points de contrôle) sont affichés :
     les déplacer, en insérer (poignée au milieu d'une étape) ou en supprimer recalcule les
     étapes voisines
-  - **Couper** (C) : coupe une trace en deux au point cliqué
+  - **Couper** (C) : glisser sur le profil (ou cliquer deux fois sur la trace) pour choisir un
+    intervalle, ajustable par ses poignées, puis **Supprimer** (Suppr), **Garder** (retire le reste)
+    ou **Extraire** (copie dans une nouvelle trace). Un seul clic choisit une position, où l'on peut
+    **couper en deux** traces distinctes. Supprimer au milieu laisse un vide ; « Fusionner » le comble
+    par une ligne droite
   - **Point** (P) : ajoute un point de passage
   - **Inverser**, **Simplifier** (Douglas-Peucker avec aperçu), **Fusionner** les traces
-  - Annuler / rétablir : Ctrl+Z, Ctrl+Y (ou Ctrl+Maj+Z) ; Échap pour sortir de l'outil
+  - Annuler / rétablir : flèches, Ctrl+Z, Ctrl+Y (ou Ctrl+Maj+Z) ; Échap pour sortir de l'outil
 
 ## Structure
 
@@ -66,6 +73,7 @@ src/
     serialize.ts    modèle → GPX 1.1
     stats.ts        distance, dénivelé, profil, emprise
     edit.ts         opérations d'édition (pures, immuables)
+    cut.ts          coupe par intervalle de distance
     control.ts      points de contrôle du tracé assisté et recalcul des étapes
     geojson.ts      conversion pour l'affichage MapLibre
   lib/basemaps.ts   définition des fonds de carte
@@ -73,6 +81,7 @@ src/
   lib/useHistory.ts historique annuler / rétablir
   lib/useMedia.ts   détection petit écran / tactile
   lib/pwa.ts        activation du mode hors ligne
+  lib/saved.ts      suivi des modifications non enregistrées
   lib/session.ts    sauvegarde de la session (IndexedDB)
   lib/mapView.ts    dernière vue de la carte
   lib/routing.ts    calcul d'itinéraire (BRouter)
@@ -89,6 +98,17 @@ wrangler.jsonc      configuration Cloudflare
 build/              icônes de l'application desktop (icon.ico, icon.png)
 electron-builder.yml  empaquetage desktop
 ```
+
+## Données enregistrées
+
+MyGpx sert à préparer des parcours, pas à archiver des activités. Il ne lit et n'écrit que :
+
+- pour chaque point : latitude, longitude, altitude, et le point de contrôle d'un tracé assisté ;
+- pour chaque point de passage : position et nom ;
+- le nom du fichier, des traces et des itinéraires.
+
+Tout le reste (heures, fréquence cardiaque, cadence, descriptions, auteur, symboles, liens…) est
+ignoré : **enregistrer par-dessus le fichier d'une montre efface ces données, sans avertissement**.
 
 ## Notes techniques
 
@@ -176,4 +196,3 @@ jamais d'appels en masse. Pour un usage intensif, BRouter peut être auto-héber
 - Sélection d'une portion de trace (suppression, export partiel)
 - Ajout d'altitude depuis un modèle numérique de terrain
 - Relief 3D, export de plusieurs fichiers fusionnés
-- Conservation des extensions GPX (Garmin, Strava…) à l'export

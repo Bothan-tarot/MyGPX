@@ -54,8 +54,6 @@ export interface DocStats {
   loss: number;
   minEle?: number;
   maxEle?: number;
-  /** Durée en secondes, si les points sont horodatés */
-  duration?: number;
   points: number;
   tracks: number;
   routes: number;
@@ -70,8 +68,6 @@ export function computeStats(doc: GpxDocument): DocStats {
   let minEle: number | undefined;
   let maxEle: number | undefined;
   let points = 0;
-  let firstTime: number | undefined;
-  let lastTime: number | undefined;
 
   for (const line of lines) {
     let ref: number | undefined;
@@ -95,14 +91,6 @@ export function computeStats(doc: GpxDocument): DocStats {
           }
         }
       }
-
-      if (p.time) {
-        const t = Date.parse(p.time);
-        if (Number.isFinite(t)) {
-          if (firstTime === undefined || t < firstTime) firstTime = t;
-          if (lastTime === undefined || t > lastTime) lastTime = t;
-        }
-      }
     }
   }
 
@@ -112,10 +100,6 @@ export function computeStats(doc: GpxDocument): DocStats {
     loss,
     minEle,
     maxEle,
-    duration:
-      firstTime !== undefined && lastTime !== undefined && lastTime > firstTime
-        ? (lastTime - firstTime) / 1000
-        : undefined,
     points,
     tracks: doc.tracks.length,
     routes: doc.routes.length,
